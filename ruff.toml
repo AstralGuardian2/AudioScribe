@@ -1,0 +1,3 @@
+cache-dir = "cache/.ruff_cache"
+line-length = 110
+target-version = "py311"

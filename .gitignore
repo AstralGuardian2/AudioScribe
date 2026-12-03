@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Virtual environment
+.venv/
+
+# User data and runtime (never commit)
+userconfig/
+cache/
+logs/
+result/
+
+# Raw documentation snapshots (only the distilled reports are kept)
+docs/research/_src/
+docs/research/_src_llm/
+docs/research/_src_provider/
+docs/research/_src_params/
+
+# Local secrets
+.env
+.env.*
+*.key
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
