@@ -7,7 +7,16 @@ from typing import Callable
 
 from PySide6.QtCore import QThread, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QComboBox, QDoubleSpinBox, QMessageBox, QSpinBox, QWidget
+from PySide6.QtWidgets import (
+    QComboBox,
+    QDoubleSpinBox,
+    QListWidget,
+    QMessageBox,
+    QSpinBox,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 
 class NoWheelComboBox(QComboBox):
@@ -41,6 +50,72 @@ class NoWheelDoubleSpinBox(QDoubleSpinBox):
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         event.ignore()
+
+
+class CollapsibleListBox(QWidget):
+    """列表 + 底部收缩条。
+
+    点击底部边界在展开/收起之间切换；收起后的总高度可设置为与右侧按钮等高。
+    列表本身仍保留，作为 ``profile_list`` 供业务代码访问。
+    """
+
+    HANDLE_HEIGHT = 6
+
+    def __init__(
+        self,
+        list_widget: QListWidget,
+        parent: QWidget | None = None,
+        *,
+        expanded_height: int = 96,
+    ) -> None:
+        super().__init__(parent)
+        self.list = list_widget
+        self._expanded_height = expanded_height
+        self._collapsed_height = 32
+        self._collapsed = False
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(list_widget, 1)
+
+        self.handle = QToolButton(self)
+        self.handle.setFixedHeight(self.HANDLE_HEIGHT)
+        self.handle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.handle.setStyleSheet(
+            "QToolButton { border: none; background: #eaecf0; border-radius: 3px; } "
+            "QToolButton:hover { background: #d0d5dd; }"
+        )
+        self.handle.clicked.connect(lambda _checked=False: self.toggle())
+        layout.addWidget(self.handle)
+        self._apply()
+
+    def set_collapsed_height(self, height: int) -> None:
+        """收起时整个控件的高度（通常设为右侧按钮的高度）。"""
+        self._collapsed_height = max(self.HANDLE_HEIGHT + 8, int(height))
+        self._apply()
+
+    def toggle(self) -> None:
+        self.set_collapsed(not self._collapsed)
+
+    def set_collapsed(self, collapsed: bool) -> None:
+        self._collapsed = bool(collapsed)
+        self._apply()
+
+    def is_collapsed(self) -> bool:
+        return self._collapsed
+
+    def _apply(self) -> None:
+        if self._collapsed:
+            list_height = max(8, self._collapsed_height - self.HANDLE_HEIGHT)
+            total_height = self._collapsed_height
+            self.handle.setToolTip("点击展开配置列表")
+        else:
+            list_height = self._expanded_height
+            total_height = self._expanded_height + self.HANDLE_HEIGHT
+            self.handle.setToolTip("点击收缩配置列表")
+        self.list.setFixedHeight(list_height)
+        self.setFixedHeight(total_height)
 
 
 class AsyncCall(QThread):

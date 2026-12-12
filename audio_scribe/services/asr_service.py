@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
 
 from .. import paths
 from ..credentials import CredentialStore, redact
@@ -13,28 +13,12 @@ from ..logging_setup import get_logger
 from ..models import RunRecord, TaskRecord, TaskStatus, utc_now
 from ..providers import asr as asr_provider
 from ..providers.asr import AsrCancelled, AsrError, DashScopeAsrClient
+from ..providers.asr_params import AsrParams
 from ..settings import AppSettings
 from . import files
 from .task_manager import TaskCancelled, TaskControl
 
 log = get_logger("asr_service")
-
-
-def build_asr_parameters(settings: AppSettings) -> dict[str, Any]:
-    params = settings.asr.params
-    result: dict[str, Any] = {}
-    channel = params.get("channel_id")
-    if isinstance(channel, list) and channel and all(isinstance(item, int) for item in channel):
-        result["channel_id"] = channel
-    language = params.get("language")
-    if isinstance(language, str) and language.strip():
-        result["language"] = language.strip()
-    result["enable_itn"] = bool(params.get("enable_itn", True))
-    result["enable_words"] = bool(params.get("enable_words", False))
-    extra = params.get("extra")
-    if isinstance(extra, dict):
-        result.update(extra)
-    return result
 
 
 class AsrTaskRunner:
@@ -68,17 +52,17 @@ class AsrTaskRunner:
             raise AsrError(self._missing_key_message(settings))
 
         client = self._make_client(api_key, settings)
-        parameters = build_asr_parameters(settings)
+        params = asr.effective_params()
         run = self.db.start_run(
             task_id=task.id,
             provider=asr.provider,
             model=asr.model,
-            params_json=json.dumps(parameters, ensure_ascii=False),
+            params_json=json.dumps(params.request_snapshot(), ensure_ascii=False),
             input_path=task.source_path,
             input_fingerprint=task.fingerprint,
         )
         try:
-            self._execute(task, control, client, run, settings, parameters)
+            self._execute(task, control, client, run, settings, params)
         except TaskCancelled:
             self._close_run(run.id, TaskStatus.FAILED, "用户取消")
             raise
@@ -99,7 +83,7 @@ class AsrTaskRunner:
         client: DashScopeAsrClient,
         run: RunRecord,
         settings: AppSettings,
-        parameters: dict[str, Any],
+        params: AsrParams,
     ) -> None:
         source = Path(task.source_path)
         if not source.is_file():
@@ -122,7 +106,7 @@ class AsrTaskRunner:
             control.raise_if_cancelled()
 
             control.update(stage="提交转写任务", progress=0.2)
-            cloud_task_id = client.submit(file_url, parameters=parameters)
+            cloud_task_id = client.submit(file_url, params=params)
             self.db.update_task(task.id, cloud_task_id=cloud_task_id)
             self.db.update_run(run.id, cloud_task_id=cloud_task_id)
             self._write_history(
@@ -136,7 +120,7 @@ class AsrTaskRunner:
                     "file_size": task.file_size,
                     "file_url": file_url,
                     "task_id": cloud_task_id,
-                    "parameters": parameters,
+                    "request": params.build_request_payload(settings.asr.model, file_url),
                     "submitted_at": utc_now(),
                 },
             )
@@ -181,7 +165,7 @@ class AsrTaskRunner:
         output = files.asr_output_path(settings.asr_output_path(), source)
         files.write_text_file(output, text + "\n")
 
-        usage = {"seconds": state.usage_seconds} if state.usage_seconds is not None else {}
+        usage = dict(state.usage)
         self.db.update_run(
             run.id,
             status=TaskStatus.COMPLETED.value,

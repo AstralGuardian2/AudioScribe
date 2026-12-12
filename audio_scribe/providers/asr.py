@@ -1,11 +1,14 @@
-"""阿里云百炼 Qwen3-ASR-Flash-Filetrans 录音文件识别客户端。
+"""阿里云百炼 Qwen-Audio-ASR-Filetrans 录音文件识别客户端。
 
-实现依据 2026-12 官方文档（见 docs/research/dashscope-asr.md）：
-1. GET  /api/v1/uploads?action=getPolicy&model=qwen3-asr-flash-filetrans 取临时 OSS 上传凭证
+实现依据 2026-12 官方文档（见 docs/research/qwen-audio-asr-filetrans.md）：
+1. GET  /api/v1/uploads?action=getPolicy&model=qwen-audio-3.1-asr-flash-filetrans 取临时 OSS 上传凭证
 2. POST {upload_host} 以 multipart/form-data 上传音频，得到 oss:// URL
 3. POST /api/v1/services/audio/asr/transcription 提交异步任务（X-DashScope-Async: enable）
-4. GET  /api/v1/tasks/{task_id} 轮询状态，成功后下载 transcription_url 指向的 JSON
+   请求体为 input.file_urls（数组）、input.context（可选）、parameters（必须，允许 {}）
+4. GET  /api/v1/tasks/{task_id} 轮询状态；结果在 output.results[].transcription_url
 5. POST /api/v1/tasks/{task_id}/cancel 取消（仅 PENDING 可取消）
+
+本文件只负责 HTTP 调用与响应解析；参数定义/校验/请求体构造见 asr_params.py。
 """
 
 from __future__ import annotations
@@ -14,17 +17,18 @@ import json
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import httpx
 
 from ..logging_setup import get_logger
+from .asr_params import MODEL_ID, AsrParams
 
 log = get_logger("asr")
 
 DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/api/v1"
-MODEL_ID = "qwen3-asr-flash-filetrans"
 
 DEFAULT_POLL_INTERVAL = 3.0
 MAX_TASK_SECONDS = 12 * 3600
@@ -65,12 +69,20 @@ class AsrTaskState:
     code: str = ""
     message: str = ""
     transcription_url: str = ""
-    usage_seconds: float | None = None
+    usage: dict[str, Any] = field(default_factory=dict)
     raw: dict | None = None
 
     @property
     def finished(self) -> bool:
         return self.status in (STATUS_SUCCEEDED, STATUS_FAILED, STATUS_UNKNOWN)
+
+    @property
+    def usage_seconds(self) -> float | None:
+        """兼容旧展示：优先取官方 ``usage.duration``（秒）。"""
+        value = self.usage.get("duration", self.usage.get("seconds"))
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+        return None
 
 
 def _raise_for_response(response: httpx.Response, *, action: str) -> dict:
@@ -238,14 +250,9 @@ class DashScopeAsrClient:
         raise AsrError(f"上传音频到临时存储失败（HTTP {response.status_code}）：{message}", code=code)
 
     # -- 提交 / 查询 / 下载 ----------------------------------------------
-    def submit(self, file_url: str, *, parameters: dict | None = None) -> str:
-        payload = {
-            "model": MODEL_ID,
-            "input": {"file_url": file_url},
-            "parameters": parameters
-            if parameters is not None
-            else {"channel_id": [0], "enable_itn": True, "enable_words": False},
-        }
+    def submit(self, file_url: str, *, params: AsrParams) -> str:
+        """提交异步任务。请求体由 AsrParams 统一构造（file_urls 数组）。"""
+        payload = params.build_request_payload(MODEL_ID, file_url)
         headers = {**self._auth_headers(), "X-DashScope-Async": "enable"}
         if file_url.startswith("oss://"):
             headers["X-DashScope-OssResourceResolve"] = "enable"
@@ -256,7 +263,7 @@ class DashScopeAsrClient:
         task_id = str((body.get("output") or {}).get("task_id") or "") if isinstance(body, dict) else ""
         if not task_id:
             raise AsrError(f"提交转写任务失败：响应中没有 task_id（{str(body)[:200]}）")
-        log.info("ASR 任务已提交 task_id=%s", task_id)
+        log.info("ASR 任务已提交 task_id=%s model=%s", task_id, MODEL_ID)
         return task_id
 
     def fetch(self, task_id: str) -> AsrTaskState:
@@ -267,16 +274,53 @@ class DashScopeAsrClient:
         output = body.get("output") if isinstance(body, dict) else None
         output = output if isinstance(output, dict) else {}
         status = str(output.get("task_status") or STATUS_UNKNOWN)
-        result = output.get("result") if isinstance(output.get("result"), dict) else {}
+        code = str(output.get("code") or "")
+        message = str(output.get("message") or "")
         usage = body.get("usage") if isinstance(body, dict) else None
-        seconds = usage.get("seconds") if isinstance(usage, dict) else None
+        usage = dict(usage) if isinstance(usage, dict) else {}
+
+        # 新模型：结果在 output.results[]（每个子任务一个），单文件上传时取第一个成功项。
+        transcription_url = str(output.get("transcription_url") or "")
+        results = output.get("results")
+        if isinstance(results, list):
+            subtasks = [item for item in results if isinstance(item, dict)]
+            succeeded = [
+                item
+                for item in subtasks
+                if str(item.get("subtask_status") or "") == STATUS_SUCCEEDED
+            ]
+            failed = [
+                item
+                for item in subtasks
+                if str(item.get("subtask_status") or "") == STATUS_FAILED
+            ]
+            url = next(
+                (
+                    str(item.get("transcription_url") or "")
+                    for item in succeeded
+                    if item.get("transcription_url")
+                ),
+                "",
+            )
+            if url:
+                transcription_url = url
+            if status == STATUS_SUCCEEDED and not succeeded and failed:
+                status = STATUS_FAILED
+                code = str(failed[0].get("code") or code)
+                message = str(failed[0].get("message") or message)
+
+        # 兼容旧版响应：output.result.transcription_url
+        legacy = output.get("result") if isinstance(output.get("result"), dict) else {}
+        if not transcription_url:
+            transcription_url = str(legacy.get("transcription_url") or "")
+
         return AsrTaskState(
             task_id=task_id,
             status=status,
-            code=str(output.get("code") or ""),
-            message=str(output.get("message") or ""),
-            transcription_url=str(result.get("transcription_url") or ""),
-            usage_seconds=float(seconds) if isinstance(seconds, (int, float)) else None,
+            code=code,
+            message=message,
+            transcription_url=transcription_url,
+            usage=usage,
             raw=body if isinstance(body, dict) else {},
         )
 

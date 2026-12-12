@@ -9,6 +9,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .asr_params import MODEL_ID
+
+ASR_MODEL_ID = MODEL_ID
+
 
 # -- LLM 服务商 -----------------------------------------------------------
 @dataclass(frozen=True)
@@ -187,7 +191,7 @@ def supports_web_search(provider_id: str) -> bool:
 
 
 # -- ASR 服务商 -----------------------------------------------------------
-ASR_MODEL_ID = "qwen3-asr-flash-filetrans"
+# ASR_MODEL_ID 由 providers.asr_params 定义，此处 re-export 供设置页与任务层使用。
 
 
 @dataclass(frozen=True)

@@ -1,16 +1,19 @@
-"""主窗口：两个任务页 + 设置页 + 工具菜单。"""
+"""主窗口：语音转文字 / 文本校正 / 批量重命名 / 设置 四个标签页。"""
 
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, QTimer, Qt, Signal
-from PySide6.QtWidgets import QLabel, QMainWindow, QMessageBox, QTabWidget, QToolButton
+from PySide6.QtCore import QByteArray, QObject, QTimer, Signal
+from PySide6.QtWidgets import QLabel, QMainWindow, QMessageBox, QTabWidget
 
+from ..logging_setup import get_logger
 from ..models import TaskKind, TaskStatus
 from .context import AppContext
 from .correction_tab import CorrectionTab
-from .rename_dialog import RenameDialog
+from .rename_tab import RenameTab
 from .settings_tab import SettingsTab
 from .transcribe_tab import TranscribeTab
+
+log = get_logger("gui")
 
 
 class GuiBridge(QObject):
@@ -31,23 +34,20 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.ctx = ctx
         self.bridge = bridge
-        self.setWindowTitle("AudioScribe — 本地语音转写与文本校正")
+        self.setWindowTitle("AudioScribe — 本地语音转写、文本校正与批量重命名")
         self.resize(960, 600)
 
         self.tabs = QTabWidget()
         self.transcribe_tab = TranscribeTab(ctx)
         self.correction_tab = CorrectionTab(ctx)
+        self.rename_tab = RenameTab(ctx)
         self.settings_tab = SettingsTab(ctx)
         self.tabs.addTab(self.transcribe_tab, "语音转文字")
         self.tabs.addTab(self.correction_tab, "文本校正")
+        self.tabs.addTab(self.rename_tab, "批量重命名")
         self.tabs.addTab(self.settings_tab, "设置")
-        self.rename_button = QToolButton()
-        self.rename_button.setText("批量重命名")
-        self.rename_button.setToolTip("选择文件夹批量修改文件名前后缀")
-        self.rename_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self.rename_button.clicked.connect(self.open_rename_dialog)
-        self.tabs.setCornerWidget(self.rename_button, Qt.Corner.TopRightCorner)
         self.setCentralWidget(self.tabs)
+        self._restore_ui_state()
 
         self.count_label = QLabel("")
         self.statusBar().addPermanentWidget(self.count_label)
@@ -61,7 +61,7 @@ class MainWindow(QMainWindow):
         bridge.notification.connect(self._show_notification)
         self.settings_tab.settings_saved.connect(self._on_settings_saved)
         self.correction_tab.model_changed.connect(self.settings_tab.sync_active_profile)
-        self.tabs.currentChanged.connect(lambda _index: self.refresh_all())
+        self.tabs.currentChanged.connect(self._on_tab_changed)
 
         # 定时兜底刷新，保证上传/轮询/流式进度无需点击其他控件也会更新
         self._auto_refresh_timer = QTimer(self)
@@ -70,10 +70,38 @@ class MainWindow(QMainWindow):
         self._auto_refresh_timer.start()
         self.refresh_all()
 
-    def open_rename_dialog(self) -> None:
-        RenameDialog(self.ctx, self).exec()
-
     # -- 刷新 -------------------------------------------------------------
+    def _restore_ui_state(self) -> None:
+        ui = self.ctx.settings.ui
+        self.settings_tab.apply_ui_state(ui)
+        self.rename_tab.apply_ui_state(ui)
+        if ui.window_geometry:
+            geometry = QByteArray.fromBase64(ui.window_geometry.encode("ascii"))
+            if not geometry.isEmpty():
+                self.restoreGeometry(geometry)
+        self.tabs.setCurrentIndex(
+            max(0, min(self.tabs.count() - 1, ui.active_tab))
+        )
+
+    def _capture_ui_state(self) -> None:
+        ui = self.ctx.settings.ui
+        self.settings_tab.capture_ui_state(ui)
+        self.rename_tab.capture_ui_state(ui)
+        ui.active_tab = self.tabs.currentIndex()
+        ui.window_geometry = bytes(self.saveGeometry().toBase64()).decode("ascii")
+        try:
+            self.ctx.save_settings()
+        except OSError as exc:
+            log.warning("保存界面状态失败: %s", exc)
+
+    def _on_tab_changed(self, index: int) -> None:
+        if self.tabs.widget(index) is self.transcribe_tab:
+            # 从设置页切回时，先把防抖中的 ASR 参数落盘，保证下一次提交使用最新配置。
+            self.settings_tab.flush_params()
+        self.refresh_all()
+        if self.tabs.widget(index) is self.rename_tab:
+            self.rename_tab.refresh_history()
+
     def _schedule_refresh(self) -> None:
         self._refresh_timer.start()
 
@@ -135,5 +163,9 @@ class MainWindow(QMainWindow):
                 return
         if manager is not None:
             manager.shutdown(wait=False)
+        self.settings_tab.flush_params()
         self.settings_tab.flush_pending_prompt()
+        self._capture_ui_state()
+        self._auto_refresh_timer.stop()
+        self._refresh_timer.stop()
         event.accept()

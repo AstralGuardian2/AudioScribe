@@ -213,8 +213,14 @@ def _format_usage(raw: str) -> str:
         parts.append(f"输入 {usage['prompt_tokens']}")
     if "completion_tokens" in usage:
         parts.append(f"输出 {usage['completion_tokens']}")
+    if "input_tokens" in usage:
+        parts.append(f"输入 {usage['input_tokens']}")
+    if "output_tokens" in usage:
+        parts.append(f"输出 {usage['output_tokens']}")
     if "web_search_requests" in usage:
         parts.append(f"搜索 {usage['web_search_requests']}")
+    if "duration" in usage:
+        parts.append(f"音频 {usage['duration']} 秒")
     if "seconds" in usage:
         parts.append(f"音频 {usage['seconds']} 秒")
     return " · ".join(parts) if parts else "—"

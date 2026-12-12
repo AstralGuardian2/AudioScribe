@@ -1,5 +1,10 @@
 # 阿里云百炼 Qwen3-ASR-Flash-Filetrans（`qwen3-asr-flash-filetrans`）录音文件识别 — 官方文档研究报告
 
+> **历史报告（2026-12-02）**：本项目自 2026-12-12 起已切换到
+> `qwen-audio-3.1-asr-flash-filetrans`。新模型使用 `input.file_urls`、`parameters` 必填、
+> `language_hints` / `diarization_enabled` 等参数，结果结构也不同。请以
+> [qwen-audio-asr-filetrans.md](qwen-audio-asr-filetrans.md) 为准，本文件仅保留作旧版核对记录。
+
 - 调研日期：2026-12-02
 - 目标模型：`qwen3-asr-flash-filetrans`（Qwen3-ASR-Filetrans / 千问3-ASR-Flash-Filetrans）
 - 调研方式：只使用官方文档（help.aliyun.com 中/英/日文版、alibabacloud.com 国际站），所有结论均附文档 URL。

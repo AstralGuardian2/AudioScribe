@@ -42,13 +42,6 @@ class StatusFilterBar(QWidget):
         ):
             button = QPushButton(label)
             button.setCheckable(True)
-            button.setStyleSheet(
-                "QPushButton { color: #344054; background: #f2f4f7; "
-                "border: 1px solid #d0d5dd; border-radius: 9px; padding: 3px 10px; } "
-                "QPushButton:hover { background: #eaecf0; } "
-                "QPushButton:checked { color: #101828; background: #d1e9ff; "
-                "border-color: #84caff; }"
-            )
             self._group.addButton(button)
             self._buttons[key] = button
             button.clicked.connect(lambda _checked=False, key=key: self._select(key))

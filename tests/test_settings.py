@@ -7,6 +7,7 @@ from pathlib import Path
 
 from audio_scribe import paths, prompts
 from audio_scribe.credentials import SOURCE_ENV
+from audio_scribe.providers.asr_params import AsrParams, SpecialWordFilter
 from audio_scribe.providers.catalog import ASR_MODEL_ID, PROVIDERS
 from audio_scribe.settings import AppSettings
 
@@ -19,7 +20,15 @@ def test_default_settings() -> None:
     assert settings.llm.active_profile_id == settings.llm.profiles[0].id
     assert all(profile.model == "" for profile in settings.llm.profiles)
     assert settings.asr.provider == "bailian_bj"
-    assert settings.asr.model == ASR_MODEL_ID
+    assert settings.asr.model == ASR_MODEL_ID == "qwen-audio-3.1-asr-flash-filetrans"
+    assert isinstance(settings.asr.params, AsrParams)
+    assert settings.asr.params.language_hints == ["zh", "en"]
+    assert settings.asr.params_enabled is False
+    assert settings.ui.asr_language_expanded is True
+    assert settings.ui.asr_vocabulary_expanded is True
+    assert settings.ui.asr_advanced_expanded is False
+    assert settings.ui.llm_config_collapsed is False
+    assert settings.ui.rename_splitter_sizes == [260, 150, 240]
     assert settings.asr.max_concurrency == 2
     assert settings.llm.max_concurrency == 2
     assert settings.output.asr_path() == paths.DEFAULT_ASR_OUTPUT_DIR
@@ -39,7 +48,28 @@ def test_save_and_load_roundtrip(tmp_path: Path) -> None:
     settings.asr.credential.source = SOURCE_ENV
     settings.asr.credential.env_var = "MY_DASHSCOPE_KEY"
     settings.asr.max_concurrency = 4
-    settings.asr.params["language"] = "zh"
+    settings.asr.params_enabled = True
+    settings.asr.params = AsrParams(
+        language_hints=["ja"],
+        diarization_enabled=True,
+        speaker_count=3,
+        vocabulary={"热词": 5, "超级词": 50},
+        vocabulary_id="vocab-1",
+        keep_dialect=True,
+        channel_id=[0, 1],
+        context="课程背景",
+        special_word_filter=SpecialWordFilter(
+            system_reserved_filter=True,
+            filter_with_signed=["测试"],
+            filter_with_empty=["嗯"],
+        ),
+    )
+    settings.ui.asr_language_expanded = False
+    settings.ui.asr_vocabulary_expanded = False
+    settings.ui.asr_advanced_expanded = True
+    settings.ui.llm_config_collapsed = True
+    settings.ui.rename_splitter_sizes = [330, 170, 200]
+    settings.ui.active_tab = 2
     settings.llm.max_concurrency = 3
     settings.output.asr_dir = str(tmp_path / "out_asr")
     settings.output.correction_dir = str(tmp_path / "out_fixed")
@@ -58,7 +88,17 @@ def test_save_and_load_roundtrip(tmp_path: Path) -> None:
     assert loaded.asr.base_url_override is True
     assert loaded.asr.credential.env_var == "MY_DASHSCOPE_KEY"
     assert loaded.asr.max_concurrency == 4
-    assert loaded.asr.params["language"] == "zh"
+    assert loaded.asr.params == settings.asr.params
+    assert loaded.asr.params.language_hints == ["ja"]
+    assert loaded.asr.params.diarization_enabled is True
+    assert loaded.asr.params.vocabulary == {"热词": 5, "超级词": 50}
+    assert loaded.asr.params_enabled is True
+    assert loaded.ui.asr_language_expanded is False
+    assert loaded.ui.asr_vocabulary_expanded is False
+    assert loaded.ui.asr_advanced_expanded is True
+    assert loaded.ui.llm_config_collapsed is True
+    assert loaded.ui.rename_splitter_sizes == [330, 170, 200]
+    assert loaded.ui.active_tab == 2
     assert loaded.llm.max_concurrency == 3
     assert loaded.output.asr_dir == str(tmp_path / "out_asr")
     assert loaded.logging.retention_days == 7
@@ -66,6 +106,16 @@ def test_save_and_load_roundtrip(tmp_path: Path) -> None:
     assert loaded.prompt.use_custom is False
     assert loaded.llm.profiles[0].params["temperature"] == 0.4
     assert loaded.llm.profiles[0].credential.source == SOURCE_ENV
+
+
+def test_asr_effective_params_respects_switch() -> None:
+    settings = AppSettings.default()
+    custom = AsrParams(language_hints=["ja"], diarization_enabled=True)
+    settings.asr.params = custom
+    settings.asr.params_enabled = False
+    assert settings.asr.effective_params() == AsrParams()
+    settings.asr.params_enabled = True
+    assert settings.asr.effective_params() == custom
 
 
 def test_missing_file_creates_defaults(tmp_path: Path) -> None:
@@ -102,6 +152,32 @@ def test_values_are_clamped(tmp_path: Path) -> None:
     assert loaded.llm.max_concurrency == 1
     assert loaded.logging.retention_days == 365
     assert loaded.rename.undo_depth == 1
+
+
+def test_legacy_qwen3_asr_params_fall_back_to_new_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "asr": {
+                    "provider": "bailian_bj",
+                    "model": "qwen3-asr-flash-filetrans",
+                    "params": {
+                        "channel_id": [0],
+                        "language": "zh",
+                        "enable_itn": True,
+                        "enable_words": False,
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = AppSettings.load(path)
+    # 模型固定为新模型；旧模型专属参数被忽略，回退到新模型的官方默认值
+    assert loaded.asr.model == ASR_MODEL_ID
+    assert loaded.asr.params == AsrParams()
 
 
 def test_unknown_provider_profile_is_ignored(tmp_path: Path) -> None:

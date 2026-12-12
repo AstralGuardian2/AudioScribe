@@ -16,6 +16,7 @@ from typing import Any
 from . import paths
 from .credentials import DEFAULT_ENV_VARS, SOURCE_ENV, SOURCE_STORE
 from .logging_setup import get_logger
+from .providers.asr_params import AsrParams
 from .providers.catalog import (
     ASR_DEFAULT_PROVIDER,
     ASR_MODEL_ID,
@@ -26,7 +27,9 @@ from .providers.catalog import (
 
 log = get_logger("settings")
 
-SETTINGS_VERSION = 2
+SETTINGS_VERSION = 4
+# 从该版本起 params 使用 Qwen-Audio-ASR-Filetrans 结构；更早版本的 ASR 参数不迁移。
+ASR_PARAMS_SETTINGS_VERSION = 3
 MIN_CONCURRENCY = 1
 MAX_CONCURRENCY = 8
 MIN_RETENTION_DAYS = 0
@@ -35,13 +38,6 @@ MIN_UNDO_DEPTH = 1
 MAX_UNDO_DEPTH = 100
 DEFAULT_RETENTION_DAYS = 14
 DEFAULT_UNDO_DEPTH = 20
-
-DEFAULT_ASR_PARAMS: dict[str, Any] = {
-    "channel_id": [0],
-    "language": "",
-    "enable_itn": True,
-    "enable_words": False,
-}
 
 DEFAULT_LLM_PARAMS: dict[str, Any] = {}
 
@@ -81,7 +77,8 @@ class AsrSettings:
     base_url: str = ""
     credential: CredentialConfig = field(default_factory=CredentialConfig)
     model: str = ASR_MODEL_ID
-    params: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_ASR_PARAMS))
+    params: AsrParams = field(default_factory=AsrParams)
+    params_enabled: bool = False
     max_concurrency: int = 2
 
     def resolved_base_url(self) -> str:
@@ -94,6 +91,10 @@ class AsrSettings:
     def credential_ref(self) -> str:
         return asr_credential_ref(self.provider)
 
+    def effective_params(self) -> AsrParams:
+        """实际提交给 API 的参数：开关关闭时不应用下方保存的识别参数。"""
+        return self.params if self.params_enabled else AsrParams()
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "provider": self.provider,
@@ -101,25 +102,33 @@ class AsrSettings:
             "base_url": self.base_url,
             "credential": self.credential.to_dict(),
             "model": self.model,
-            "params": self.params,
+            "params": self.params.to_dict(),
+            "params_enabled": self.params_enabled,
             "max_concurrency": self.max_concurrency,
         }
 
     @classmethod
-    def from_dict(cls, data: Any) -> "AsrSettings":
+    def from_dict(cls, data: Any, *, version: int | None = None) -> "AsrSettings":
         data = data if isinstance(data, dict) else {}
         provider = str(data.get("provider", ASR_DEFAULT_PROVIDER)).strip()
         if asr_provider_info(provider) is None:
             provider = ASR_DEFAULT_PROVIDER
-        params = data.get("params") if isinstance(data.get("params"), dict) else {}
-        merged = {**DEFAULT_ASR_PARAMS, **params}
+        # 旧版（qwen3-asr-flash-filetrans）的 params 字段与新模型不兼容，整体回退默认值。
+        params_version = SETTINGS_VERSION if version is None else version
+        params = (
+            AsrParams()
+            if params_version < ASR_PARAMS_SETTINGS_VERSION
+            else AsrParams.from_dict(data.get("params"))
+        )
         return cls(
             provider=provider,
             base_url_override=bool(data.get("base_url_override", False)),
             base_url=str(data.get("base_url", "") or "").strip(),
             credential=CredentialConfig.from_dict(data.get("credential"), provider),
-            model=str(data.get("model", ASR_MODEL_ID) or ASR_MODEL_ID),
-            params=merged,
+            # 模型由程序固定，旧配置里的历史模型名不再沿用
+            model=ASR_MODEL_ID,
+            params=params,
+            params_enabled=bool(data.get("params_enabled", False)),
             max_concurrency=_clamp(data.get("max_concurrency"), 2, MIN_CONCURRENCY, MAX_CONCURRENCY),
         )
 
@@ -318,6 +327,58 @@ class RenameSettings:
         )
 
 
+UI_MIN_TABLE_HEIGHT = 80
+UI_MAX_TABLE_HEIGHT = 1200
+DEFAULT_RENAME_SPLITTER_SIZES = (260, 150, 240)
+
+
+@dataclass
+class UiSettings:
+    """界面布局状态：退出时保存，启动时恢复。"""
+
+    window_geometry: str = ""
+    active_tab: int = 0
+    asr_language_expanded: bool = True
+    asr_vocabulary_expanded: bool = True
+    asr_advanced_expanded: bool = False
+    llm_config_collapsed: bool = False
+    rename_splitter_sizes: list[int] = field(
+        default_factory=lambda: list(DEFAULT_RENAME_SPLITTER_SIZES)
+    )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "window_geometry": self.window_geometry,
+            "active_tab": self.active_tab,
+            "asr_language_expanded": self.asr_language_expanded,
+            "asr_vocabulary_expanded": self.asr_vocabulary_expanded,
+            "asr_advanced_expanded": self.asr_advanced_expanded,
+            "llm_config_collapsed": self.llm_config_collapsed,
+            "rename_splitter_sizes": list(self.rename_splitter_sizes),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any) -> "UiSettings":
+        data = data if isinstance(data, dict) else {}
+        sizes = list(DEFAULT_RENAME_SPLITTER_SIZES)
+        raw_sizes = data.get("rename_splitter_sizes")
+        if isinstance(raw_sizes, list) and len(raw_sizes) == 3:
+            cleaned = [
+                _clamp(value, fallback, UI_MIN_TABLE_HEIGHT, UI_MAX_TABLE_HEIGHT)
+                for value, fallback in zip(raw_sizes, DEFAULT_RENAME_SPLITTER_SIZES)
+            ]
+            sizes = cleaned
+        return cls(
+            window_geometry=str(data.get("window_geometry") or "")[:20000],
+            active_tab=_clamp(data.get("active_tab"), 0, 0, 3),
+            asr_language_expanded=bool(data.get("asr_language_expanded", True)),
+            asr_vocabulary_expanded=bool(data.get("asr_vocabulary_expanded", True)),
+            asr_advanced_expanded=bool(data.get("asr_advanced_expanded", False)),
+            llm_config_collapsed=bool(data.get("llm_config_collapsed", False)),
+            rename_splitter_sizes=sizes,
+        )
+
+
 @dataclass
 class AppSettings:
     asr: AsrSettings = field(default_factory=AsrSettings)
@@ -326,6 +387,7 @@ class AppSettings:
     prompt: PromptSettings = field(default_factory=PromptSettings)
     logging: LoggingSettings = field(default_factory=LoggingSettings)
     rename: RenameSettings = field(default_factory=RenameSettings)
+    ui: UiSettings = field(default_factory=UiSettings)
 
     # -- 派生值 -----------------------------------------------------------
     def active_profile(self) -> LlmProfile:
@@ -369,18 +431,24 @@ class AppSettings:
             "prompt": self.prompt.to_dict(),
             "logging": self.logging.to_dict(),
             "rename": self.rename.to_dict(),
+            "ui": self.ui.to_dict(),
         }
 
     @classmethod
     def from_dict(cls, data: Any) -> "AppSettings":
         data = data if isinstance(data, dict) else {}
+        try:
+            version = int(data.get("version", SETTINGS_VERSION))
+        except (TypeError, ValueError):
+            version = SETTINGS_VERSION
         return cls(
-            asr=AsrSettings.from_dict(data.get("asr")),
+            asr=AsrSettings.from_dict(data.get("asr"), version=version),
             llm=LlmSettings.from_dict(data.get("llm")),
             output=OutputSettings.from_dict(data.get("output")),
             prompt=PromptSettings.from_dict(data.get("prompt")),
             logging=LoggingSettings.from_dict(data.get("logging")),
             rename=RenameSettings.from_dict(data.get("rename")),
+            ui=UiSettings.from_dict(data.get("ui")),
         )
 
     @classmethod

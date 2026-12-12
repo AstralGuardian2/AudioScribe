@@ -33,7 +33,7 @@ class FakeAsrClient:
         self.upload_calls += 1
         return "oss://bucket/audio.mp3"
 
-    def submit(self, file_url: str, *, parameters=None) -> str:
+    def submit(self, file_url: str, *, params=None) -> str:
         self.submit_calls += 1
         return "cloud-task-1"
 
@@ -42,7 +42,7 @@ class FakeAsrClient:
             task_id=task_id,
             status="SUCCEEDED",
             transcription_url="https://result/r.json",
-            usage_seconds=60.0,
+            usage={"duration": 60.0},
         )
         if on_status:
             on_status(state)

@@ -22,7 +22,6 @@ from .logging_setup import setup_logging
 from .providers.asr import DashScopeAsrClient, extract_text
 from .providers.catalog import provider_info
 from .providers.llm import LlmClient
-from .services.asr_service import build_asr_parameters
 from .services.model_refresh import fetch_models
 from .settings import AppSettings
 
@@ -30,8 +29,9 @@ from .settings import AppSettings
 def check_asr(settings: AppSettings) -> bool:
     asr = settings.asr
     credentials = _credentials()
-    print("\n== ASR（Qwen3-ASR-Flash-Filetrans）==")
+    print("\n== ASR（Qwen-Audio-ASR-Filetrans）==")
     print(f"服务商：{asr.provider}  地址：{asr.resolved_base_url()}")
+    print(f"模型：{asr.model}")
     key = credentials.resolve(asr.credential_ref(), asr.credential.source, asr.credential.env_var)
     if not key:
         print("跳过：未配置 DashScope API Key")
@@ -56,17 +56,24 @@ def transcribe_file(settings: AppSettings, path: Path) -> None:
         print("无法转写：未配置 DashScope API Key")
         return
     print(f"\n== 完整转写测试：{path} ==")
+    print(f"模型：{asr.model}")
+    print(f"识别参数开关：{'启用' if asr.params_enabled else '关闭（使用模型默认参数）'}")
+    params = asr.effective_params()
+    print("参数：", params.build_parameters())
     client = DashScopeAsrClient(key, base_url=asr.resolved_base_url())
-    parameters = build_asr_parameters(settings)
     try:
         print("1/4 上传音频…")
         file_url = client.upload_audio(path)
         print("2/4 提交任务…")
-        task_id = client.submit(file_url, parameters=parameters)
+        task_id = client.submit(file_url, params=params)
         print(f"    task_id = {task_id}")
         print("3/4 等待结果（轮询间隔 3 秒）…")
         state = client.wait(task_id)
-        print(f"4/4 下载结果（音频时长 {state.usage_seconds} 秒）…")
+        print(
+            "    云端状态 =", state.status,
+            "用量 =", state.usage,
+        )
+        print("4/4 下载结果…")
         payload = client.download_transcript(state.transcription_url)
         text = extract_text(payload)
         print("\n----- 转写正文（前 500 字）-----")

@@ -15,6 +15,7 @@ from ..credentials import redact
 from ..database import Database
 from ..logging_setup import get_logger
 from ..models import TaskKind, TaskRecord, TaskStatus, utc_now
+from ..providers.catalog import ASR_MODEL_ID
 from ..settings import AppSettings
 from .files import (
     ValidationError,
@@ -26,7 +27,6 @@ from .files import (
 log = get_logger("task_manager")
 
 MAX_PARALLEL_WORKERS = 16  # 两个队列各自最多 8 并发
-ASR_MODEL_ID = "qwen3-asr-flash-filetrans"
 
 
 class TaskCancelled(Exception):

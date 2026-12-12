@@ -16,6 +16,7 @@ from ..services.task_manager import TaskManager
 from ..settings import AppSettings
 from .context import AppContext
 from .main_window import GuiBridge, MainWindow
+from .theme import apply_theme
 
 log = get_logger("gui")
 
@@ -29,6 +30,7 @@ def create_application(argv: list[str] | None = None) -> tuple[QApplication, Mai
     font = app.font()
     font.setFamily("Microsoft YaHei UI")
     app.setFont(font)
+    apply_theme(app)
 
     paths.ensure_directories()
     prompts.ensure_default_prompt()

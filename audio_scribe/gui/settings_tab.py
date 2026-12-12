@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -33,6 +34,7 @@ from .. import paths, prompts
 from ..credentials import SOURCE_ENV, SOURCE_STORE
 from ..logging_setup import prune_logs
 from ..providers.asr import DashScopeAsrClient
+from ..providers.asr_params import AsrParams
 from ..providers.catalog import (
     ASR_MODEL_ID,
     ASR_PROVIDERS,
@@ -49,28 +51,18 @@ from ..settings import (
     MIN_CONCURRENCY,
     MIN_UNDO_DEPTH,
     LlmProfile,
+    UiSettings,
 )
+from .asr_params_panel import AsrParamsPanel
 from .context import AppContext
-from .qt_util import AsyncCallManager, NoWheelComboBox, NoWheelSpinBox, show_error, show_status_message, show_warning
-
-ASR_LANGUAGE_CODES = (
-    ("", "自动（不指定）"),
-    ("zh", "中文"),
-    ("en", "英语"),
-    ("ja", "日语"),
-    ("ko", "韩语"),
-    ("de", "德语"),
-    ("fr", "法语"),
-    ("es", "西班牙语"),
-    ("pt", "葡萄牙语"),
-    ("ru", "俄语"),
-    ("it", "意大利语"),
-    ("ar", "阿拉伯语"),
-    ("hi", "印地语"),
-    ("id", "印尼语"),
-    ("th", "泰语"),
-    ("vi", "越南语"),
-    ("yue", "粤语"),
+from .qt_util import (
+    AsyncCallManager,
+    CollapsibleListBox,
+    NoWheelComboBox,
+    NoWheelSpinBox,
+    show_error,
+    show_status_message,
+    show_warning,
 )
 
 
@@ -107,6 +99,9 @@ class SettingsTab(QWidget):
         self._prompt_timer.timeout.connect(self._save_prompt_silently)
         self._current_profile_id: str | None = None
 
+        self.asr_params_panel = AsrParamsPanel(ctx.settings.asr.params)
+        self.asr_params_panel.params_changed.connect(self._on_asr_params_changed)
+
         container = QWidget()
         outer = QVBoxLayout(container)
         outer.setContentsMargins(12, 12, 12, 12)
@@ -118,10 +113,11 @@ class SettingsTab(QWidget):
         outer.addStretch(1)
 
         save_row = QHBoxLayout()
-        self.save_hint = QLabel("修改后点击右侧按钮保存到 userconfig/settings.json。")
+        self.save_hint = QLabel("ASR 识别参数自动保存；其他设置修改后点击右侧按钮保存。")
         self.save_hint.setStyleSheet("color: #475467;")
         save_row.addWidget(self.save_hint, 1)
         self.save_button = QPushButton("保存设置")
+        self.save_button.setProperty("accent", True)
         self.save_button.clicked.connect(self.save_all)
         save_row.addWidget(self.save_button)
         outer.addLayout(save_row)
@@ -150,7 +146,10 @@ class SettingsTab(QWidget):
 
     def _build_asr_group(self) -> QGroupBox:
         group = QGroupBox("ASR 设置")
-        grid = QGridLayout(group)
+        outer = QVBoxLayout(group)
+        grid_widget = QWidget()
+        grid = QGridLayout(grid_widget)
+        grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(16)
         grid.setVerticalSpacing(6)
         grid.setColumnStretch(1, 1)
@@ -163,6 +162,7 @@ class SettingsTab(QWidget):
         self._add_pair(grid, 0, 0, "服务商：", self.asr_provider_combo)
         self.asr_model_edit = QLineEdit(ASR_MODEL_ID)
         self.asr_model_edit.setReadOnly(True)
+        self.asr_model_edit.setToolTip("模型由程序固定；识别参数在下方「启用 ASR 识别参数」中调整。")
         self._add_pair(grid, 0, 2, "模型：", self.asr_model_edit)
 
         base_row = QHBoxLayout()
@@ -199,26 +199,9 @@ class SettingsTab(QWidget):
         grid.addWidget(self.asr_env_label, 4, 0)
         grid.addWidget(self.asr_env_edit, 4, 1, 1, 3)
 
-        self.asr_channel_edit = QLineEdit()
-        self.asr_channel_edit.setPlaceholderText("默认 0；多音轨用逗号分隔")
-        self._add_pair(grid, 5, 0, "通道 channel_id：", self.asr_channel_edit)
-        self.asr_language_combo = NoWheelComboBox()
-        for code, label in ASR_LANGUAGE_CODES:
-            self.asr_language_combo.addItem(label, code)
-        self._add_pair(grid, 5, 2, "语种 language：", self.asr_language_combo)
-
-        self.asr_itn_check = QCheckBox("逆文本归一化（enable_itn）")
-        self.asr_words_check = QCheckBox("词级结果（enable_words）")
-        options_row = QHBoxLayout()
-        options_row.addWidget(self.asr_itn_check)
-        options_row.addWidget(self.asr_words_check)
-        options_row.addStretch(1)
-        grid.addWidget(QLabel("识别选项："), 6, 0)
-        grid.addWidget(self._wrap(options_row), 6, 1, 1, 3)
-
         self.asr_spin = NoWheelSpinBox()
         self.asr_spin.setRange(MIN_CONCURRENCY, MAX_CONCURRENCY)
-        self._add_pair(grid, 7, 0, "最大并发数：", self.asr_spin)
+        self._add_pair(grid, 5, 0, "最大并发数：", self.asr_spin)
         test_row = QHBoxLayout()
         self.asr_test_button = QPushButton("测试 API 连通性")
         self.asr_test_button.clicked.connect(self._test_asr)
@@ -226,19 +209,16 @@ class SettingsTab(QWidget):
         self.asr_test_label = QLabel("")
         self.asr_test_label.setWordWrap(True)
         test_row.addWidget(self.asr_test_label, 1)
-        grid.addWidget(QLabel("连通性："), 7, 2)
-        grid.addWidget(self._wrap(test_row), 7, 3)
+        grid.addWidget(QLabel("连通性："), 5, 2)
+        grid.addWidget(self._wrap(test_row), 5, 3)
 
-        self.asr_custom_check = QCheckBox("显示自定义参数（JSON）")
-        self.asr_custom_check.toggled.connect(self._update_asr_custom_visible)
-        grid.addWidget(self.asr_custom_check, 8, 0, 1, 4)
-        self.asr_custom_label = QLabel("自定义参数：")
-        self.asr_extra_edit = QPlainTextEdit()
-        self.asr_extra_edit.setMaximumHeight(64)
-        self.asr_extra_edit.setPlaceholderText('自定义参数 JSON，例如 {"channel_id": [0]}')
-        grid.addWidget(self.asr_custom_label, 9, 0)
-        grid.addWidget(self.asr_extra_edit, 9, 1, 1, 3)
-        self._update_asr_custom_visible(False)
+        params_hint = QLabel(
+            "识别参数（语种、说话人分离、即时热词、上下文等）在下方配置，"
+            "关闭启用开关时使用模型默认参数。"
+        )
+        params_hint.setWordWrap(True)
+        params_hint.setStyleSheet("color: #475467;")
+        grid.addWidget(params_hint, 6, 0, 1, 4)
 
         hint = QLabel(
             "北京地域如需业务空间专属域名，勾选“覆盖 Base URL”后填写 "
@@ -246,7 +226,23 @@ class SettingsTab(QWidget):
         )
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #475467;")
-        grid.addWidget(hint, 10, 0, 1, 4)
+        grid.addWidget(hint, 7, 0, 1, 4)
+        outer.addWidget(grid_widget)
+
+        line = QFrame(group)
+        line.setFrameShape(QFrame.Shape.HLine)
+        line.setStyleSheet("color: #eaecf0;")
+        outer.addWidget(line)
+
+        self.asr_params_check = QCheckBox("启用 ASR 识别参数", group)
+        self.asr_params_check.setToolTip(
+            "关闭时使用模型默认参数；下方设置会保留，但不会提交给 API。"
+        )
+        self.asr_params_check.toggled.connect(self._on_asr_params_enabled)
+        outer.addWidget(self.asr_params_check)
+
+        self.asr_params_panel.setVisible(False)
+        outer.addWidget(self.asr_params_panel)
         return group
 
     def _build_llm_group(self) -> QGroupBox:
@@ -266,19 +262,20 @@ class SettingsTab(QWidget):
 
         list_row = QHBoxLayout()
         self.profile_list = QListWidget()
-        self.profile_list.setMaximumHeight(96)
+        self.profile_box = CollapsibleListBox(self.profile_list)
         self.profile_list.currentItemChanged.connect(self._on_profile_selected)
-        list_row.addWidget(self.profile_list, 1)
+        list_row.addWidget(self.profile_box, 1)
         list_buttons = QVBoxLayout()
-        add_button = QPushButton("新增配置")
-        add_button.clicked.connect(self._add_profile)
-        list_buttons.addWidget(add_button)
-        delete_button = QPushButton("删除配置")
-        delete_button.clicked.connect(self._delete_profile)
-        list_buttons.addWidget(delete_button)
+        self.llm_add_button = QPushButton("新增配置")
+        self.llm_add_button.clicked.connect(self._add_profile)
+        list_buttons.addWidget(self.llm_add_button)
+        self.llm_delete_button = QPushButton("删除配置")
+        self.llm_delete_button.clicked.connect(self._delete_profile)
+        list_buttons.addWidget(self.llm_delete_button)
         list_buttons.addStretch(1)
         list_row.addLayout(list_buttons)
         outer.addLayout(list_row)
+        self.profile_box.set_collapsed_height(self.llm_add_button.sizeHint().height())
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(16)
@@ -508,12 +505,49 @@ class SettingsTab(QWidget):
     # ==================================================================
     # ASR 交互
     # ==================================================================
-    def _update_asr_custom_visible(self, checked: bool) -> None:
-        self.asr_custom_label.setVisible(checked)
-        self.asr_extra_edit.setVisible(checked)
-
     def _update_llm_params_visible(self, checked: bool) -> None:
         self.llm_params_panel.setVisible(checked)
+
+    def _on_asr_params_changed(self, params: AsrParams) -> None:
+        self.ctx.settings.asr.params = params
+        try:
+            self.ctx.save_settings()
+        except OSError as exc:
+            self.asr_params_panel.mark_save_error(str(exc))
+            show_error(self, "保存参数失败", f"无法写入配置文件：\n{exc}")
+            return
+        self.asr_params_panel.mark_saved()
+
+    def _on_asr_params_enabled(self, checked: bool) -> None:
+        if not checked:
+            self.asr_params_panel.flush()
+        self.asr_params_panel.setVisible(checked)
+        if self._loading:
+            return
+        self.ctx.settings.asr.params_enabled = checked
+        try:
+            self.ctx.save_settings()
+        except OSError as exc:
+            show_error(self, "保存设置失败", f"无法写入配置文件：\n{exc}")
+
+    def flush_params(self) -> None:
+        """保存参数面板中尚未落盘的防抖修改。"""
+        self.asr_params_panel.flush()
+
+    def apply_ui_state(self, ui: UiSettings) -> None:
+        self.asr_params_panel.set_section_expanded(
+            language=ui.asr_language_expanded,
+            vocabulary=ui.asr_vocabulary_expanded,
+            advanced=ui.asr_advanced_expanded,
+        )
+        self.profile_box.set_collapsed(ui.llm_config_collapsed)
+
+    def capture_ui_state(self, ui: UiSettings) -> None:
+        states = self.asr_params_panel.section_expanded()
+        ui.asr_language_expanded = states["language"]
+        ui.asr_vocabulary_expanded = states["vocabulary"]
+        ui.asr_advanced_expanded = states["advanced"]
+        ui.llm_config_collapsed = self.profile_box.is_collapsed()
 
     def _on_asr_provider_changed(self) -> None:
         info = asr_provider_info(str(self.asr_provider_combo.currentData()))
@@ -1094,7 +1128,9 @@ class SettingsTab(QWidget):
         )
         self.asr_env_edit.setText(settings.asr.credential.env_var)
         self.asr_spin.setValue(settings.asr.max_concurrency)
-        self._load_asr_params(settings.asr.params)
+        self.asr_params_check.setChecked(settings.asr.params_enabled)
+        self.asr_params_panel.setVisible(settings.asr.params_enabled)
+        self.asr_params_panel.set_params(settings.asr.params)
         self._on_asr_source_changed()
 
         self.llm_spin.setValue(settings.llm.max_concurrency)
@@ -1113,22 +1149,8 @@ class SettingsTab(QWidget):
         self.rename_depth_spin.setValue(settings.rename.undo_depth)
         self._loading = False
 
-    def _load_asr_params(self, params: dict) -> None:
-        channel = params.get("channel_id", [0])
-        if isinstance(channel, list):
-            self.asr_channel_edit.setText(",".join(str(item) for item in channel))
-        else:
-            self.asr_channel_edit.setText(str(channel or "0"))
-        index = self.asr_language_combo.findData(str(params.get("language", "") or ""))
-        self.asr_language_combo.setCurrentIndex(index if index >= 0 else 0)
-        self.asr_itn_check.setChecked(bool(params.get("enable_itn", True)))
-        self.asr_words_check.setChecked(bool(params.get("enable_words", False)))
-        extra = params.get("extra")
-        self.asr_extra_edit.setPlainText(
-            json.dumps(extra, ensure_ascii=False, indent=2) if isinstance(extra, dict) and extra else ""
-        )
-
     def save_all(self) -> None:
+        self.asr_params_panel.flush()
         if not self._apply_profile_editor(quiet=True, persist=False):
             return
         settings = self.ctx.settings
@@ -1138,10 +1160,7 @@ class SettingsTab(QWidget):
         asr.base_url = self.asr_base_edit.text().strip() if asr.base_url_override else ""
         asr.credential.source, asr.credential.env_var = self._asr_source()
         asr.max_concurrency = self.asr_spin.value()
-        asr_params = self._collect_asr_params()
-        if asr_params is None:
-            return
-        asr.params = asr_params
+        # 识别参数（asr.params）由设置页内嵌的「ASR 识别参数」维护并即时保存，这里不覆盖。
         if self._save_entered_key(asr.credential_ref(), asr.credential.source, self.asr_key_edit):
             self.asr_key_edit.clear()
 
@@ -1179,29 +1198,6 @@ class SettingsTab(QWidget):
         self.save_hint.setText(f"已保存到 {paths.SETTINGS_PATH}")
         self.settings_saved.emit()
         show_status_message(self, "设置已保存", 6000)
-
-    def _collect_asr_params(self) -> dict | None:
-        channel_text = self.asr_channel_edit.text().strip() or "0"
-        try:
-            channel_id = [int(item.strip()) for item in channel_text.split(",") if item.strip()]
-        except ValueError:
-            show_warning(self, "参数错误", "channel_id 必须是逗号分隔的整数。")
-            return None
-        if not channel_id or any(item < 0 for item in channel_id):
-            show_warning(self, "参数错误", "channel_id 必须是大于等于 0 的整数。")
-            return None
-        extra = _parse_json_object(self.asr_extra_edit.toPlainText(), "ASR 自定义参数", self)
-        if extra is None:
-            return None
-        params: dict = {
-            "channel_id": channel_id,
-            "language": str(self.asr_language_combo.currentData() or ""),
-            "enable_itn": self.asr_itn_check.isChecked(),
-            "enable_words": self.asr_words_check.isChecked(),
-        }
-        if extra:
-            params["extra"] = extra
-        return params
 
     def _save_entered_key(self, ref: str, source: str, key_edit: QLineEdit) -> bool:
         if source != SOURCE_STORE:

@@ -10,14 +10,16 @@ import httpx
 import pytest
 
 from audio_scribe.database import Database
-from audio_scribe.models import TaskStatus
+from audio_scribe.models import TaskKind, TaskStatus
 from audio_scribe.providers import asr
 from audio_scribe.providers.asr import AsrError, AsrTaskExpired, AsrTaskState, DashScopeAsrClient
-from audio_scribe.services.asr_service import AsrTaskRunner, build_asr_parameters
+from audio_scribe.providers.asr_params import AsrParams, SpecialWordFilter
+from audio_scribe.services.asr_service import AsrTaskRunner
 from audio_scribe.services.task_manager import TaskCancelled, TaskControl
 from audio_scribe.settings import AppSettings
 
 UPLOAD_HOST = "https://upload.example.com"
+MODEL = "qwen-audio-3.1-asr-flash-filetrans"
 
 
 def make_client(handler, **kwargs) -> DashScopeAsrClient:
@@ -35,22 +37,65 @@ def test_extract_text_joins_channels() -> None:
     assert asr.extract_text(payload) == "第一段。\n\n第二段。"
 
 
-def test_build_asr_parameters() -> None:
-    settings = AppSettings.default()
-    settings.asr.params.update(
-        {"channel_id": [0, 1], "language": "zh", "enable_itn": False, "enable_words": True}
-    )
-    assert build_asr_parameters(settings) == {
-        "channel_id": [0, 1],
-        "language": "zh",
-        "enable_itn": False,
-        "enable_words": True,
+def test_submit_uses_file_urls_array_and_new_model() -> None:
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["headers"] = request.headers
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"output": {"task_id": "task-1", "task_status": "PENDING"}})
+
+    client = make_client(handler)
+    task_id = client.submit("oss://bucket/audio.mp3", params=AsrParams())
+    assert task_id == "task-1"
+    body = captured["body"]
+    assert body["model"] == MODEL == asr.MODEL_ID
+    assert body["input"] == {"file_urls": ["oss://bucket/audio.mp3"]}
+    assert body["parameters"]["language_hints"] == ["zh", "en"]
+    assert json.loads(body["parameters"]["special_word_filter"]) == {
+        "system_reserved_filter": False
     }
-    settings.asr.params["language"] = ""
-    settings.asr.params["extra"] = {"special_word_filter": "{}"}
-    parameters = build_asr_parameters(settings)
-    assert "language" not in parameters
-    assert parameters["special_word_filter"] == "{}"
+    assert captured["headers"]["X-DashScope-Async"] == "enable"
+    assert captured["headers"]["X-DashScope-OssResourceResolve"] == "enable"
+
+
+def test_submit_advanced_payload_and_context() -> None:
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"output": {"task_id": "task-2"}})
+
+    params = AsrParams(
+        language_hints=["ja"],
+        diarization_enabled=True,
+        speaker_count=2,
+        vocabulary={"璇枢": 50},
+        vocabulary_id="vocab-1",
+        keep_dialect=True,
+        channel_id=[0, 1],
+        context="课程背景",
+        special_word_filter=SpecialWordFilter(
+            system_reserved_filter=True,
+            filter_with_signed=["测试"],
+            filter_with_empty=["嗯"],
+        ),
+    )
+    make_client(handler).submit("https://example.com/a.mp3", params=params)
+    body = captured["body"]
+    assert body["input"]["file_urls"] == ["https://example.com/a.mp3"]
+    assert body["input"]["context"] == [
+        {"role": "user", "content": [{"type": "input_text", "text": "课程背景"}]}
+    ]
+    parameters = body["parameters"]
+    assert parameters["channel_id"] == [0, 1]
+    assert parameters["language_hints"] == ["ja"]
+    assert parameters["diarization_enabled"] is True
+    assert parameters["speaker_count"] == 2
+    assert parameters["keep_dialect"] is True
+    assert parameters["vocabulary_id"] == "vocab-1"
+    assert parameters["vocabulary"] == {"璇枢": 50}
+    assert json.loads(parameters["special_word_filter"])["system_reserved_filter"] is True
 
 
 def test_upload_audio_success(tmp_path: Path) -> None:
@@ -62,7 +107,7 @@ def test_upload_audio_success(tmp_path: Path) -> None:
         requests.append(request)
         if request.url.path.endswith("/uploads"):
             assert request.url.params["action"] == "getPolicy"
-            assert request.url.params["model"] == asr.MODEL_ID
+            assert request.url.params["model"] == asr.MODEL_ID == MODEL
             return httpx.Response(
                 200,
                 json={
@@ -93,27 +138,7 @@ def test_upload_audio_success(tmp_path: Path) -> None:
     assert len(requests) == 2
 
 
-def test_submit_uses_single_file_url_and_headers() -> None:
-    captured: dict = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        captured["headers"] = request.headers
-        captured["body"] = json.loads(request.content)
-        return httpx.Response(200, json={"output": {"task_id": "task-1", "task_status": "PENDING"}})
-
-    client = make_client(handler)
-    parameters = {"channel_id": [0], "language": "zh", "enable_itn": True, "enable_words": False}
-    task_id = client.submit("oss://bucket/audio.mp3", parameters=parameters)
-    assert task_id == "task-1"
-    body = captured["body"]
-    assert body["model"] == "qwen3-asr-flash-filetrans"
-    assert body["input"] == {"file_url": "oss://bucket/audio.mp3"}
-    assert body["parameters"] == parameters
-    assert captured["headers"]["X-DashScope-Async"] == "enable"
-    assert captured["headers"]["X-DashScope-OssResourceResolve"] == "enable"
-
-
-def test_wait_polls_until_success() -> None:
+def test_wait_polls_until_success_and_parses_results() -> None:
     calls = {"count": 0}
     statuses: list[str] = []
 
@@ -128,16 +153,33 @@ def test_wait_polls_until_success() -> None:
             json={
                 "output": {
                     "task_status": "SUCCEEDED",
-                    "result": {"transcription_url": "https://result.example.com/r.json"},
+                    "results": [
+                        {
+                            "subtask_status": "SUCCEEDED",
+                            "transcription_url": "https://result.example.com/r.json",
+                        }
+                    ],
                 },
-                "usage": {"seconds": 12.5},
+                "usage": {
+                    "duration": 12,
+                    "total_tokens": 94,
+                    "output_tokens": 16,
+                    "input_tokens": 78,
+                },
             },
         )
 
     client = make_client(handler)
     state = client.wait("task-1", on_status=lambda s: statuses.append(s.status), sleep=lambda _: None)
     assert state.status == asr.STATUS_SUCCEEDED
-    assert state.usage_seconds == 12.5
+    assert state.transcription_url == "https://result.example.com/r.json"
+    assert state.usage == {
+        "duration": 12,
+        "total_tokens": 94,
+        "output_tokens": 16,
+        "input_tokens": 78,
+    }
+    assert state.usage_seconds == 12.0
     assert statuses == ["PENDING", "RUNNING", "SUCCEEDED"]
 
 
@@ -150,6 +192,26 @@ def test_wait_errors() -> None:
 
     with pytest.raises(AsrError, match="DECODE_ERROR"):
         make_client(failed_handler).wait("task-1", sleep=lambda _: None)
+
+    def failed_subtask_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "output": {
+                    "task_status": "SUCCEEDED",
+                    "results": [
+                        {
+                            "subtask_status": "FAILED",
+                            "code": "FILE_403_FORBIDDEN",
+                            "message": "file forbidden",
+                        }
+                    ],
+                }
+            },
+        )
+
+    with pytest.raises(AsrError, match="FILE_403_FORBIDDEN"):
+        make_client(failed_subtask_handler).wait("task-1", sleep=lambda _: None)
 
     def unknown_handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"output": {"task_status": "UNKNOWN"}})
@@ -169,7 +231,20 @@ def test_wait_honours_cancel() -> None:
 def test_download_transcript() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.host == "result.example.com"
-        return httpx.Response(200, json={"transcripts": [{"text": "你好。"}]})
+        return httpx.Response(
+            200,
+            json={
+                "file_url": "https://example.com/a.mp3",
+                "properties": {"channels": [0]},
+                "transcripts": [
+                    {
+                        "channel_id": 0,
+                        "text": "你好。",
+                        "sentences": [{"sentence_id": 1, "text": "你好。", "speaker_id": 0}],
+                    }
+                ],
+            },
+        )
 
     client = make_client(handler)
     payload = client.download_transcript("https://result.example.com/r.json")
@@ -196,7 +271,7 @@ def test_retryable_error_is_retried(monkeypatch: pytest.MonkeyPatch) -> None:
 
     client = make_client(handler)
     with pytest.raises(AsrError) as exc_info:
-        client.submit("oss://bucket/a.mp3")
+        client.submit("oss://bucket/a.mp3", params=AsrParams())
     assert "429" in str(exc_info.value)
     assert attempts["count"] == 3
 
@@ -217,7 +292,7 @@ class FakeAsrClient:
                  wait_error: Exception | None = None) -> None:
         self.upload_calls = 0
         self.submit_calls = 0
-        self.submit_parameters: dict | None = None
+        self.submit_params: AsrParams | None = None
         self.cancelled = cancelled
         self.cancel_result = cancel_result
         self.cancel_calls = 0
@@ -227,9 +302,9 @@ class FakeAsrClient:
         self.upload_calls += 1
         return "oss://bucket/key.mp3"
 
-    def submit(self, file_url: str, *, parameters: dict | None = None) -> str:
+    def submit(self, file_url: str, *, params: AsrParams) -> str:
         self.submit_calls += 1
-        self.submit_parameters = parameters
+        self.submit_params = params
         return "cloud-1"
 
     def wait(self, task_id: str, *, should_cancel=None, on_status=None, **kwargs) -> AsrTaskState:
@@ -237,7 +312,7 @@ class FakeAsrClient:
             task_id=task_id,
             status="SUCCEEDED",
             transcription_url="https://result/r.json",
-            usage_seconds=60.0,
+            usage={"duration": 60.0, "total_tokens": 94, "input_tokens": 78, "output_tokens": 16},
         )
         if on_status:
             on_status(state)
@@ -279,9 +354,6 @@ def asr_task(db: Database, audio_file: Path):
     )
 
 
-from audio_scribe.models import TaskKind  # noqa: E402
-
-
 def make_runner(db, settings, tmp_path, fake, key="sk-test"):
     return AsrTaskRunner(
         db,
@@ -293,8 +365,15 @@ def make_runner(db, settings, tmp_path, fake, key="sk-test"):
     )
 
 
-def test_runner_saves_markdown(db: Database, settings: AppSettings, asr_task, tmp_path: Path) -> None:
-    settings.asr.params.update({"language": "zh", "enable_itn": False})
+def test_runner_saves_markdown_and_parameters(db: Database, settings: AppSettings,
+                                              asr_task, tmp_path: Path) -> None:
+    settings.asr.params_enabled = True
+    settings.asr.params = AsrParams(
+        language_hints=["ja"],
+        channel_id=[0, 1],
+        context="课程背景",
+        vocabulary={"测试热词": 5},
+    )
     fake = FakeAsrClient()
     runner = make_runner(db, settings, tmp_path, fake)
     runner.run(asr_task, make_control(db, asr_task.id))
@@ -306,14 +385,50 @@ def test_runner_saves_markdown(db: Database, settings: AppSettings, asr_task, tm
     output = Path(task.output_path or "")
     assert output.name == "lecture_01_stt_raw.md"
     assert output.read_text(encoding="utf-8") == "这是测试转写正文。\n"
-    assert fake.submit_parameters["language"] == "zh"
-    assert fake.submit_parameters["enable_itn"] is False
+
+    assert fake.submit_params is not None
+    assert fake.submit_params.language_hints == ["ja"]
+    assert fake.submit_params.channel_id == [0, 1]
+    assert fake.submit_params.vocabulary == {"测试热词": 5}
 
     run = db.list_runs(asr_task.id)[0]
     assert run.status == TaskStatus.COMPLETED.value
-    assert json.loads(run.params_json)["language"] == "zh"
-    assert json.loads(run.usage_json)["seconds"] == 60.0
-    assert (tmp_path / "history" / asr_task.id / "001_request.json").exists()
+    snapshot = json.loads(run.params_json)
+    assert snapshot["parameters"]["language_hints"] == ["ja"]
+    assert snapshot["parameters"]["channel_id"] == [0, 1]
+    assert snapshot["context"][0]["content"][0]["text"] == "课程背景"
+    assert json.loads(run.usage_json)["total_tokens"] == 94
+    request_history = json.loads(
+        (tmp_path / "history" / asr_task.id / "001_request.json").read_text(encoding="utf-8")
+    )
+    assert request_history["model"] == MODEL
+    assert request_history["request"]["input"]["file_urls"] == ["oss://bucket/key.mp3"]
+    assert request_history["request"]["parameters"]["vocabulary"] == {"测试热词": 5}
+    assert (tmp_path / "history" / asr_task.id / "001_result.json").exists()
+
+
+def test_runner_uses_default_parameters(db: Database, settings: AppSettings,
+                                        asr_task, tmp_path: Path) -> None:
+    fake = FakeAsrClient()
+    runner = make_runner(db, settings, tmp_path, fake)
+    runner.run(asr_task, make_control(db, asr_task.id))
+    assert fake.submit_params == AsrParams()
+
+
+def test_runner_ignores_saved_params_when_switch_is_off(
+    db: Database, settings: AppSettings, asr_task, tmp_path: Path
+) -> None:
+    settings.asr.params = AsrParams(
+        language_hints=["ja"],
+        diarization_enabled=True,
+        vocabulary={"测试热词": 5},
+    )
+    settings.asr.params_enabled = False
+    fake = FakeAsrClient()
+    runner = make_runner(db, settings, tmp_path, fake)
+    runner.run(asr_task, make_control(db, asr_task.id))
+    assert fake.submit_params == AsrParams()
+    assert fake.submit_params.language_hints == ["zh", "en"]
 
 
 def test_runner_resumes_existing_cloud_task(db: Database, settings: AppSettings,

@@ -1,4 +1,4 @@
-"""批量重命名对话框：新增 / 替换 / 删除前后缀，预览、冲突校验与撤销重做。"""
+"""批量重命名标签页：新增 / 替换 / 删除前后缀，预览、冲突校验与撤销重做。"""
 
 from __future__ import annotations
 
@@ -6,13 +6,15 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog,
     QFileDialog,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
+    QScrollArea,
+    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -33,6 +35,7 @@ from ..services.renamer import (
     redo_last,
     undo_last,
 )
+from ..settings import UiSettings
 from .context import AppContext
 from .qt_util import NoWheelComboBox, confirm, show_error, show_info, show_status_message, show_warning
 
@@ -85,16 +88,33 @@ class _RuleRow(QWidget):
         )
 
 
-class RenameDialog(QDialog):
+class RenameTab(QWidget):
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.ctx = ctx
         self._folder: Path | None = None
         self._plan: RenamePlan | None = None
-        self.setWindowTitle("批量重命名")
-        self.resize(1000, 720)
 
-        layout = QVBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        self.scroll = QScrollArea(self)
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+        self.scroll.setWidget(container)
+        outer.addWidget(self.scroll)
+
+        hint = QLabel(
+            "选择文件夹（不递归子目录）→ 选择文件 → 设置前缀/后缀规则 → 预览并执行。"
+            "拖动列表与重命名规则之间的分隔条可调整显示行数；页面整体也可上下滚动。"
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #475467;")
+        layout.addWidget(hint)
+
         folder_row = QHBoxLayout()
         folder_row.addWidget(QLabel("文件夹："))
         self.folder_edit = QLineEdit()
@@ -119,7 +139,7 @@ class RenameDialog(QDialog):
         self.files_table.setColumnWidth(0, 60)
         self.files_table.setColumnWidth(1, 420)
         self.files_table.horizontalHeader().setStretchLastSection(True)
-        layout.addWidget(self.files_table, 2)
+        self.files_table.setMinimumHeight(80)
 
         rules = QGroupBox("重命名规则")
         rules_layout = QVBoxLayout(rules)
@@ -127,21 +147,30 @@ class RenameDialog(QDialog):
         self.suffix_row = _RuleRow("后缀（扩展名前）：", is_prefix=False)
         rules_layout.addWidget(self.prefix_row)
         rules_layout.addWidget(self.suffix_row)
-        hint = QLabel(
-            "替换/删除只对匹配的文件生效；未匹配的文件保持原名。"
-            "撤销历史保存在 cache，清空 cache 会丢失。"
-        )
+        hint = QLabel("替换/删除只对匹配的文件生效；未匹配的文件保持原名。")
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #475467;")
         rules_layout.addWidget(hint)
-        layout.addWidget(rules)
 
         self.preview_table = QTableWidget(0, 2)
         self.preview_table.setHorizontalHeaderLabels(["原名", "新名"])
         self.preview_table.verticalHeader().setVisible(False)
         self.preview_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.preview_table.horizontalHeader().setStretchLastSection(True)
-        layout.addWidget(self.preview_table, 2)
+        self.preview_table.setMinimumHeight(80)
+
+        self.splitter = QSplitter(Qt.Orientation.Vertical)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(6)
+        self.splitter.addWidget(self.files_table)
+        self.splitter.addWidget(rules)
+        self.splitter.addWidget(self.preview_table)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 0)
+        self.splitter.setStretchFactor(2, 1)
+        self.splitter.setMinimumHeight(520)
+        self.splitter.setSizes([260, 150, 240])
+        layout.addWidget(self.splitter, 1)
 
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
@@ -152,6 +181,7 @@ class RenameDialog(QDialog):
         self.preview_button.clicked.connect(self._preview)
         buttons.addWidget(self.preview_button)
         self.apply_button = QPushButton("执行重命名")
+        self.apply_button.setProperty("accent", True)
         self.apply_button.clicked.connect(self._apply)
         self.apply_button.setEnabled(False)
         buttons.addWidget(self.apply_button)
@@ -162,11 +192,8 @@ class RenameDialog(QDialog):
         self.redo_button = QPushButton("重做")
         self.redo_button.clicked.connect(self._redo)
         buttons.addWidget(self.redo_button)
-        close_button = QPushButton("关闭")
-        close_button.clicked.connect(self.reject)
-        buttons.addWidget(close_button)
         layout.addLayout(buttons)
-        self._refresh_history_buttons()
+        self.refresh_history()
 
     # -- 文件列表 ---------------------------------------------------------
     def _choose_folder(self) -> None:
@@ -288,7 +315,7 @@ class RenameDialog(QDialog):
             return
         self._load_files()
         self._clear_preview()
-        self._refresh_history_buttons()
+        self.refresh_history()
         show_info(self, "重命名完成", f"已重命名 {result.count} 个文件。")
         show_status_message(self, f"已重命名 {result.count} 个文件", 6000)
 
@@ -301,7 +328,7 @@ class RenameDialog(QDialog):
             show_error(self, "撤销失败", str(exc))
             return
         self._load_files()
-        self._refresh_history_buttons()
+        self.refresh_history()
         show_info(self, "已撤销", f"已恢复 {result.count} 个文件的原名。")
 
     def _redo(self) -> None:
@@ -311,9 +338,23 @@ class RenameDialog(QDialog):
             show_error(self, "重做失败", str(exc))
             return
         self._load_files()
-        self._refresh_history_buttons()
+        self.refresh_history()
         show_info(self, "已重做", f"已重新重命名 {result.count} 个文件。")
 
-    def _refresh_history_buttons(self) -> None:
+    def refresh_history(self) -> None:
         self.undo_button.setEnabled(self.ctx.db.latest_rename_batch("active") is not None)
         self.redo_button.setEnabled(self.ctx.db.latest_rename_batch("undone") is not None)
+
+    # -- 布局状态 ---------------------------------------------------------
+    def set_splitter_sizes(self, sizes: list[int]) -> None:
+        if len(sizes) != 3:
+            return
+        self.splitter.setSizes([int(size) for size in sizes])
+
+    def apply_ui_state(self, ui: UiSettings) -> None:
+        self.set_splitter_sizes(ui.rename_splitter_sizes)
+
+    def capture_ui_state(self, ui: UiSettings) -> None:
+        sizes = self.splitter.sizes()
+        if len(sizes) == 3 and all(size > 0 for size in sizes):
+            ui.rename_splitter_sizes = [int(size) for size in sizes]

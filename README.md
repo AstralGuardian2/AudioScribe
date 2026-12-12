@@ -1,8 +1,9 @@
 # AudioScribe
 
 Windows 本地语音转写与文本校正工具：把课程录音（以及其他音视频文件）交给阿里云百炼
-**Qwen3-ASR-Flash-Filetrans** 转成 Markdown，再用 Gemini / OpenAI / Claude / DeepSeek /
-阿里云百炼 / 火山引擎 / x.ai / 月之暗面 / 智谱ai / Z.AI 等模型做初步校对与段落整理。
+**Qwen-Audio-ASR-Filetrans**（`qwen-audio-3.1-asr-flash-filetrans`）转成 Markdown，再用
+Gemini / OpenAI / Claude / DeepSeek / 阿里云百炼 / 火山引擎 / x.ai / 月之暗面 / 智谱ai / Z.AI
+等模型做初步校对与段落整理。
 
 - 图形界面：PySide6（不打包 EXE，直接 `python` 运行）
 - 业务逻辑与 GUI 解耦：`audio_scribe/services`、`providers` 不依赖 Qt
@@ -12,13 +13,16 @@ Windows 本地语音转写与文本校正工具：把课程录音（以及其他
 
 | 模块 | 能力 |
 | --- | --- |
-| 语音转文字 | 拖放/选择多个音频，每个文件独立任务；自动上传百炼临时 OSS、提交异步转写、轮询、保存 Markdown |
+| 语音转文字 | 拖放/选择多个音频，每个文件独立任务；自动上传百炼临时 OSS、提交异步转写、轮询、保存 Markdown；可在「设置」页的「ASR 识别参数」中调整语种、说话人分离、热词、上下文等参数 |
 | 文本校正 | 拖放/选择 `.md`，每个文件一次完整模型调用；流式输出；模型可切换、可保存多套配置 |
 | 联网搜索 | 始终启用，按服务商原生方式构造参数；模型自行决定是否搜索；不支持搜索的供应商/模型会明确标注，不会静默假装搜索 |
 | 任务管理 | ASR / LLM 两个独立队列，并发默认 2，可分别调整；状态筛选；右键菜单；重试 / 重新执行 / 删除 |
 | 恢复 | 重启后恢复已提交 ASR 任务的云端查询；其他中断任务标记失败并保留部分输出，可手动重试 |
 | 批量重命名 | 选择文件夹，批量新增/替换/删除前后缀；冲突阻止并整体回滚；支持撤销/重做 |
 | 安全 | API Key 存 Windows 凭据管理器或使用环境变量；配置文件不保存 Key；日志不记录 Key |
+
+界面为四个并列标签页：**语音转文字 / 文本校正 / 批量重命名 / 设置**；统一浅色主题
+（`gui/theme.py`），主操作使用蓝色强调，辅助说明使用中性灰，参数说明用「?」悬停提示。
 
 ## 环境要求
 
@@ -63,6 +67,7 @@ AudioScribe/
 │   ├── manual_check.py      # 手动真实 API 检查
 │   ├── providers/
 │   │   ├── asr.py           # 百炼文件转写 HTTP 客户端
+│   │   ├── asr_params.py    # ASR 参数定义/默认值/校验/请求构造
 │   │   ├── llm.py           # LiteLLM 封装 + 各家原生搜索/推理参数
 │   │   └── catalog.py       # 服务商、默认地址、默认模型
 │   ├── services/
@@ -119,10 +124,33 @@ AudioScribe/
 - 服务商：阿里云百炼（北京）/（新加坡）；Base URL 自动填入并以只读展示。
 - 高级里可勾选“覆盖 Base URL”，用于业务空间专属域名，例如
   `https://<业务空间ID>.cn-beijing.maas.aliyuncs.com/api/v1`。
-- 模型固定 `qwen3-asr-flash-filetrans`（无模型刷新）。
-- 参数：`channel_id`、`language`（留空=自动，官方没有 `auto`）、`enable_itn`、`enable_words`，
-  以及自定义 JSON 参数（最后合并）。
+- 模型固定 `qwen-audio-3.1-asr-flash-filetrans`（无模型刷新）。
+- **识别参数在同一「ASR 设置」分组内**，通过「启用 ASR 识别参数」开关启用：
+  关闭时使用模型默认参数（下方设置保留但不提交），开启后才应用保存的参数。
+- 参数直接内嵌在设置页里，没有独立弹窗或内部上下滚动区域；修改即时保存到
+  `userconfig/settings.json`，重启后仍然保留。
+- 从旧版本升级时该开关默认关闭；之前保存的识别参数会保留，需要重新勾选后才会提交。
 - 并发数在本区块设置。
+
+#### ASR 识别参数（ASR 设置内嵌）
+
+参数区与整个设置页一起滚动，没有独立的上下滚动窗口；基础参数直接显示，高级参数默认收起。
+修改后自动保存，关闭设置页/退出程序前会强制落盘；「恢复默认参数」可一键恢复。
+
+- **识别语言**：可点击标题收缩/展开；标题行「?」后直接显示当前选择（例如
+  「当前：中文 zh、英文 en」或「当前：自动识别」）。多选语言按钮显示名称+代码，最多 4 种，
+  默认中文+英文；提供常用组合快速选择；「自动识别」勾选时不向 API 传递 `language_hints`。
+- **即时热词**：标题可点击收缩/展开；标题行「?」后显示当前热词数量。热词表逐词设置权重
+  1–5 或 50（超级热词），可增删改，随配置保存复用。
+- 其余**基础参数**：`diarization_enabled`（说话人分离，默认关闭，提示仅支持单声道且建议 ≤2 小时）。
+- **高级参数**（默认收起）：`keep_dialect`、`channel_id`（默认不传递，可填多个音轨）、
+  `vocabulary_id`（预编译热词表 ID，留空不传递）、`context`（≤400 字符，作为一条
+  `user/input_text` 消息）、`special_word_filter`（系统预置词表开关 + 替换/删除词列表）、
+  `speaker_count`（仅说话人分离开启时显示，2–100，默认自动）。
+- 每个参数右侧有「?」，悬停显示官方说明。
+- 未启用的可选参数不会发送；`special_word_filter` 例外：官方不传时会启用预置敏感词表，
+  因此程序默认显式发送 `system_reserved_filter=false` 关闭它（自定义词表仍生效）。
+- 所有参数由 `providers/asr_params.py` 统一建模和校验，UI 不直接拼接请求 JSON。
 
 ### LLM
 
@@ -137,6 +165,8 @@ AudioScribe/
   `temperature`、`top_p`、`max_tokens`、`seed`、`frequency_penalty`、`presence_penalty`、`stop`、
   推理强度留空/默认即不发送，推理强度不再显式写入“关闭”。
 - 配置项以两列网格紧凑排列；所有下拉框和数字输入框都禁用了鼠标滚轮，避免误改。
+- 已保存配置列表（「新增配置」按钮左侧）可点击其底部边界收缩/展开；收起后高度与
+  「新增配置」按钮一致。
 - 并发数在本区块设置。
 - 可保存多套配置并随时切换“当前使用模型”。
 
@@ -152,9 +182,21 @@ AudioScribe/
 - 批量重命名撤销深度 1–100，默认 20。
 - 所有数字输入框禁用滚轮，键盘输入后按 Enter 或失焦生效。
 
+### 界面状态
+
+退出时把当前界面布局保存到 `userconfig/settings.json` 的 `ui` 字段，下次启动恢复：
+
+- 窗口大小/位置与当前标签页；
+- ASR 识别语言、即时热词、高级参数的展开/收起状态；
+- LLM 配置列表的收起状态；
+- 批量重命名分隔条两侧列表的高度。
+
+关闭启用开关或修改参数不会立即改变窗口布局，只在退出时保存布局状态。
+
 ## 使用流程
 
-1. **语音转文字**：拖入音频 → 右键“开始执行”或“开始全部待处理”。
+1. **语音转文字**：拖入音频 →（可选）到「设置」页勾选「启用 ASR 识别参数」并调整 →
+   右键“开始执行”或“开始全部待处理”。
    成功后输出 `result/stt_raw/<文件名>_stt_raw.md`，并自动加入「文本校正」队列（不会自动开始）。
 2. **文本校正**：确认顶部“校正模型” → 右键开始。
    输出 `result/stt_fixed/<文件名>_stt_fixed.md`。
@@ -196,16 +238,28 @@ AudioScribe/
 
 ## ASR 实现与限制
 
-- 模型：`qwen3-asr-flash-filetrans`，流程：取临时上传凭证 → multipart 上传 → 提交异步任务 →
-  轮询 → 下载结果 JSON → 只把 `transcripts[].text` 写入 Markdown。
+- 模型：`qwen-audio-3.1-asr-flash-filetrans`，流程：取临时上传凭证 → multipart 上传 →
+  提交异步任务 → 轮询 → 下载结果 JSON → 只把 `transcripts[].text` 写入 Markdown。
+- 请求结构按官方 2026-12 文档：`input.file_urls`（数组）、`input.context`（可选）、
+  `parameters`（必填，可为 `{}`）；查询结果取 `output.results[].subtask_status` 与
+  `transcription_url`，`SUCCEEDED` 时仍会检查子任务状态。
+- 参数：`language_hints`、`diarization_enabled`、`speaker_count`、`keep_dialect`、
+  `channel_id`、`vocabulary`、`vocabulary_id`、`special_word_filter`、`context`。
+  默认只发送 `language_hints=["zh","en"]` 与关闭系统预置敏感词的 `special_word_filter`；
+  其余未启用参数省略，不发送 `null`。
 - 音频限制：≤2GB、≤12 小时；格式 `aac amr avi flac flv m4a mkv mov mp3 mp4 mpeg ogg opus wav webm wma wmv`；
-  PCM 要求 16kHz（其他格式服务端重采样）。超限明确报错，不自动截断或切片。
+  PCM 要求 16kHz（其他格式服务端重采样）。上传凭证接口单文件上限 1GB。超限明确报错，不自动截断或切片。
 - 临时 OSS 文件 48 小时；任务记录/结果链接约 24 小时；程序拿到 SUCCEEDED 后立即下载落盘。
 - 取消仅对 `PENDING` 有效；云端已开始处理时会如实提示可能继续计费。
+- 用量：新模型按 Token 计费，执行记录保存 `usage.duration/input_tokens/output_tokens/total_tokens`。
 
 ## 批量重命名
 
-- 入口：「设置」标签右侧的「批量重命名」按钮，选择文件夹（**不递归子目录**），勾选文件。
+- 入口：顶部「批量重命名」标签页（与语音转文字、文本校正、设置并列，位于设置左侧）。
+- 选择文件夹（**不递归子目录**），勾选文件，设置前缀/后缀规则后预览并执行。
+- 两个文件名列表与「重命名规则」之间各有一条可拖动分隔条：拖动可调整列表高度，优先
+  显示/隐藏靠下的文件名；列表内部仍可滚动，页面整体也可上下滚动。
+- 退出时保存分隔条位置，下次启动恢复。
 - 规则：前缀/后缀均可“新增 / 替换 / 删除”；后缀加在扩展名前；未匹配的文件保持原名。
 - 冲突（目标重名、非法字符、文件被占用）**阻止整批执行**；执行中失败会整体回滚。
 - 任务引用规则：
@@ -241,7 +295,8 @@ cache/
 
 - 测试全部使用 Mock 模拟阿里云与各 LLM 服务商，**不会**调用收费接口。
 - 覆盖：设置/凭据（值与环境变量）/数据库恢复/并发与去重/ASR 提交恢复/LLM 搜索降级/
-  输出命名 `(n)`/重新执行/批量重命名与撤销/日志清理/GUI 冒烟。
+  输出命名 `(n)`/重新执行/批量重命名与撤销/日志清理/GUI 冒烟；新增 ASR 参数默认值、
+  官方参数构造、省略规则、校验、JSON 字符串转义、设置页内嵌参数自动保存/重启恢复。
 
 真实 API 手动检查（会产生少量费用）：
 
@@ -250,11 +305,22 @@ cache/
 .venv\Scripts\python.exe -m audio_scribe.manual_check --transcribe tests\fixtures\sample-speech-1m.mp3
 ```
 
+本次升级的真实 ASR 测试记录（模型、参数、返回状态与用量）见
+[docs/testing/asr-real-api-2026-12-12.md](docs/testing/asr-real-api-2026-12-12.md)。
+
 ## 已知限制
 
-- 已完成真实端到端验证：百炼 `qwen3-asr-flash-filetrans` 转写 `tests/fixtures/sample-speech-1m.mp3`，
-  随后用 Gemini `gemini-3.5-flash-lite` 完成校正（联网搜索参数已发送、用量已回收）。
-  其余服务商仍需各自的 Key 才能实测。
+- 已完成真实 ASR 验证（2026-12-12，未调用文本校正）：
+  - `qwen-audio-3.1-asr-flash-filetrans` + 默认参数转写 `tests/fixtures/sample-speech-1m.mp3`，
+    云端 `SUCCEEDED`，输出 965 字，用量 932 tokens；
+  - 高级参数（说话人分离、`speaker_count=2`、即时热词、`keep_dialect`、`context`、
+    自定义敏感词列表）转写同一音频，云端 `SUCCEEDED`，输出 970 字，结果含 `speaker_id`；
+  - 默认参数转写 `tests/fixtures/12.04 （彩蛋）追寻曙光 .mp3`（938 秒），云端 `SUCCEEDED`，
+    输出 4261 字，用量 14365 tokens。
+- 以下 ASR 能力只做了 Mock/请求构造验证，未做真实端到端验证：预编译热词表 `vocabulary_id`
+  （需先在云端创建词表）、多音轨 `channel_id` 的实际分离效果、说话人数量预估准确度、
+  `keep_dialect` 的方言效果、取消 `PENDING` 云端任务（真实测试未触发取消路径）。
+- 其余 LLM 服务商仍需各自的 Key 才能实测；文本校正功能本次未改动。
 - 环境变量是在进程启动时读取的：在 Windows 系统设置里新增/修改变量后，需要重启应用
   （由 Explorer 启动的程序还需要重新登录或重启 Explorer 才能继承新变量）才能生效。
 - OpenAI 普通模型不支持 Chat Completions 服务端搜索；月之暗面 Chat Completions 不支持服务端搜索；
@@ -286,6 +352,7 @@ cache/
   补充搜索/推理参数映射；模型列表在 `services/model_refresh.py` 适配。
 - 新增 ASR 服务商：实现与 `DashScopeAsrClient` 相同的方法，在 `AsrTaskRunner` 中注入。
 
-API 核实报告见 [docs/research/dashscope-asr.md](docs/research/dashscope-asr.md)、
+API 核实报告见 [docs/research/qwen-audio-asr-filetrans.md](docs/research/qwen-audio-asr-filetrans.md)、
 [docs/research/provider-registry.md](docs/research/provider-registry.md)、
-[docs/research/provider-params.md](docs/research/provider-params.md)。
+[docs/research/provider-params.md](docs/research/provider-params.md)。旧版 Qwen3-ASR 报告
+[docs/research/dashscope-asr.md](docs/research/dashscope-asr.md) 仅保留作历史核对。

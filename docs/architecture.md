@@ -7,7 +7,9 @@
 ```text
 ┌──────────────────────────────────────────────┐
 │ GUI（PySide6，主线程）                        │
-│  转写页 / 校正页 / 设置页 / 批量重命名对话框  │
+│  转写页 / 校正页 / 重命名页 / 设置页          │
+│  （ASR 识别参数内嵌设置页）                    │
+│  统一主题：gui/theme.py                       │
 └───────────────┬──────────────────────────────┘
                 │ 方法调用 + Qt 信号（跨线程安全）
 ┌───────────────▼──────────────────────────────┐
@@ -21,6 +23,7 @@
 ┌───────────────▼──────────────────────────────┐
 │ 适配层                                        │
 │  providers/asr.py   DashScope HTTP 客户端     │
+│  providers/asr_params.py ASR 参数与请求构造    │
 │  providers/llm.py   LiteLLM + 原生搜索/推理   │
 │  providers/catalog.py 服务商注册表            │
 └───────────────┬──────────────────────────────┘
@@ -99,6 +102,14 @@
 `userconfig/settings.json` 只包含非敏感配置：
 
 - `asr`：provider、base_url_override、base_url、credential {source, env_var}、model、params、max_concurrency；
+  `params` 是 `providers/asr_params.AsrParams` 的 `to_dict()` 结果（language_hints、
+  diarization_enabled、speaker_count、vocabulary、vocabulary_id、keep_dialect、channel_id、
+  context、special_word_filter）；`params_enabled` 控制是否把这些参数提交给 API
+  （关闭时 `effective_params()` 返回模型默认参数）。settings.json 当前 version 4；
+  旧版 ASR params 不迁移，回退到新模型默认值。
+- `ui`：窗口几何、当前标签页、ASR 参数各区块展开状态、LLM 配置列表收起状态、
+  批量重命名分隔条两侧列表的高度；退出时保存，启动时恢复。
+- 参数面板修改后立即写入，无需点击「保存设置」。
 - `llm`：max_concurrency、active_profile_id、profiles[]（provider、model、base_url、credential、params）；
   首次初始化不写入任何 Model ID，用户点击“刷新可用模型”后列表保存到 `models_cache.json`，
   再选择具体模型。
@@ -108,6 +119,28 @@
 
 - `source=store`：从 Windows 凭据管理器按 ref 读取（ref 形如 `asr:bailian_bj`、`llm:<profile_id>`）；
 - `source=env`：只保存变量名，调用时实时读取，不做隐式回退。
+
+## ASR 参数与请求
+
+- `providers/asr_params.py` 是唯一参数定义：`AsrParams` 数据类、官方语言表/权重规则/长度限制、
+  `validate()`、`build_parameters()`、`build_context()`、`build_request_payload()`。
+  未启用的可选参数省略；`special_word_filter` 默认显式发送 `system_reserved_filter=false`
+  （官方不传该字段会启用预置敏感词表，与产品要求相反）。
+- `gui/asr_params_panel.py` 只做控件与 `AsrParams` 双向映射，修改后发出 `params_changed`；
+  面板内嵌在 `SettingsTab` 的「ASR 设置」分组中，由「启用 ASR 识别参数」开关控制是否
+  显示/提交；设置页统一负责纵向滚动。`SettingsTab` 把参数写回 `ctx.settings.asr.params` 并
+  `save_settings()`；自动保存有 400ms 防抖，关闭设置页/保存设置/退出前会 flush。
+- `AsrTaskRunner` 使用 `settings.asr.effective_params()`：开关关闭时不提交已保存参数。
+- `gui/theme.py` 集中定义浅色配色与全局样式（标签页、分组卡片、按钮、输入框、表格、
+  提示文字、滚动条），在 `create_application` 中一次性应用；`gui/app.py` 不散落颜色。
+- `gui/rename_tab.py` 是并列标签页（位于设置左侧），不再以对话框形式打开；页面外层可滚动，
+  两个文件列表与「重命名规则」共处一个 `QSplitter`，两条分隔条分别调整上下两个列表高度。
+- `MainWindow` 在关闭时把窗口几何、当前标签页与各区块的展开/高度状态写入 `settings.ui`。
+- `providers/asr.py` 只负责 HTTP：上传临时 OSS、提交（`input.file_urls`）、轮询
+  `output.results[].subtask_status`、下载结果、取消；不解释业务参数。
+- `services/asr_service.py` 在提交前把 `AsrParams` 传给客户端，并把
+  `request_snapshot()`（parameters + 可选 context）写入 `runs.params_json` 与
+  `cache/history/asr/<task_id>/001_request.json`，便于复现实际请求。
 
 ## LLM 适配
 
