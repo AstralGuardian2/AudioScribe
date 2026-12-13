@@ -27,7 +27,7 @@ from .providers.catalog import (
 
 log = get_logger("settings")
 
-SETTINGS_VERSION = 4
+SETTINGS_VERSION = 5
 # 从该版本起 params 使用 Qwen-Audio-ASR-Filetrans 结构；更早版本的 ASR 参数不迁移。
 ASR_PARAMS_SETTINGS_VERSION = 3
 MIN_CONCURRENCY = 1
@@ -328,23 +328,28 @@ class RenameSettings:
 
 
 UI_MIN_TABLE_HEIGHT = 80
-UI_MAX_TABLE_HEIGHT = 1200
-DEFAULT_RENAME_SPLITTER_SIZES = (260, 150, 240)
+UI_MAX_TABLE_HEIGHT = 1000
+DEFAULT_RENAME_FILES_HEIGHT = 260
+DEFAULT_RENAME_PREVIEW_HEIGHT = 240
 
 
 @dataclass
 class UiSettings:
-    """界面布局状态：退出时保存，启动时恢复。"""
+    """界面布局状态：每次变化保存，启动时恢复。"""
 
     window_geometry: str = ""
     active_tab: int = 0
     asr_language_expanded: bool = True
     asr_vocabulary_expanded: bool = True
     asr_advanced_expanded: bool = False
+    asr_params_expanded: bool = True
+    llm_params_expanded: bool = False
     llm_config_collapsed: bool = False
-    rename_splitter_sizes: list[int] = field(
-        default_factory=lambda: list(DEFAULT_RENAME_SPLITTER_SIZES)
-    )
+    llm_config_expanded_height: int = 120
+    asr_config_collapsed: bool = False
+    asr_config_expanded_height: int = 120
+    rename_files_height: int = DEFAULT_RENAME_FILES_HEIGHT
+    rename_preview_height: int = DEFAULT_RENAME_PREVIEW_HEIGHT
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -353,29 +358,47 @@ class UiSettings:
             "asr_language_expanded": self.asr_language_expanded,
             "asr_vocabulary_expanded": self.asr_vocabulary_expanded,
             "asr_advanced_expanded": self.asr_advanced_expanded,
+            "asr_params_expanded": self.asr_params_expanded,
+            "llm_params_expanded": self.llm_params_expanded,
             "llm_config_collapsed": self.llm_config_collapsed,
-            "rename_splitter_sizes": list(self.rename_splitter_sizes),
+            "llm_config_expanded_height": self.llm_config_expanded_height,
+            "asr_config_collapsed": self.asr_config_collapsed,
+            "asr_config_expanded_height": self.asr_config_expanded_height,
+            "rename_files_height": self.rename_files_height,
+            "rename_preview_height": self.rename_preview_height,
         }
 
     @classmethod
     def from_dict(cls, data: Any) -> "UiSettings":
         data = data if isinstance(data, dict) else {}
-        sizes = list(DEFAULT_RENAME_SPLITTER_SIZES)
-        raw_sizes = data.get("rename_splitter_sizes")
-        if isinstance(raw_sizes, list) and len(raw_sizes) == 3:
-            cleaned = [
-                _clamp(value, fallback, UI_MIN_TABLE_HEIGHT, UI_MAX_TABLE_HEIGHT)
-                for value, fallback in zip(raw_sizes, DEFAULT_RENAME_SPLITTER_SIZES)
-            ]
-            sizes = cleaned
         return cls(
             window_geometry=str(data.get("window_geometry") or "")[:20000],
             active_tab=_clamp(data.get("active_tab"), 0, 0, 3),
             asr_language_expanded=bool(data.get("asr_language_expanded", True)),
             asr_vocabulary_expanded=bool(data.get("asr_vocabulary_expanded", True)),
             asr_advanced_expanded=bool(data.get("asr_advanced_expanded", False)),
+            asr_params_expanded=bool(data.get("asr_params_expanded", True)),
+            llm_params_expanded=bool(data.get("llm_params_expanded", False)),
             llm_config_collapsed=bool(data.get("llm_config_collapsed", False)),
-            rename_splitter_sizes=sizes,
+            llm_config_expanded_height=_clamp(
+                data.get("llm_config_expanded_height"), 120, 80, 400
+            ),
+            asr_config_collapsed=bool(data.get("asr_config_collapsed", False)),
+            asr_config_expanded_height=_clamp(
+                data.get("asr_config_expanded_height"), 120, 80, 400
+            ),
+            rename_files_height=_clamp(
+                data.get("rename_files_height"),
+                DEFAULT_RENAME_FILES_HEIGHT,
+                UI_MIN_TABLE_HEIGHT,
+                UI_MAX_TABLE_HEIGHT,
+            ),
+            rename_preview_height=_clamp(
+                data.get("rename_preview_height"),
+                DEFAULT_RENAME_PREVIEW_HEIGHT,
+                UI_MIN_TABLE_HEIGHT,
+                UI_MAX_TABLE_HEIGHT,
+            ),
         )
 
 

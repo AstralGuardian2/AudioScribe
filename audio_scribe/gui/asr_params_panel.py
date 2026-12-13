@@ -98,6 +98,7 @@ class AsrParamsPanel(QWidget):
     """基础参数 + 可折叠高级参数。所有修改自动保存（由上层持久化）。"""
 
     params_changed = Signal(object)  # AsrParams
+    layout_changed = Signal()
 
     def __init__(self, params: AsrParams, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -541,18 +542,21 @@ class AsrParamsPanel(QWidget):
         self.advanced_toggle.setArrowType(
             Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow
         )
+        self.layout_changed.emit()
 
     def _on_language_section_toggled(self, checked: bool) -> None:
         self.language_body.setVisible(checked)
         self.language_toggle.setArrowType(
             Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow
         )
+        self.layout_changed.emit()
 
     def _on_vocabulary_section_toggled(self, checked: bool) -> None:
         self.vocabulary_body.setVisible(checked)
         self.vocabulary_toggle.setArrowType(
             Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow
         )
+        self.layout_changed.emit()
 
     # -- UI 布局状态（退出时保存，启动时恢复） ---------------------------
     def set_section_expanded(

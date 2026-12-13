@@ -105,10 +105,11 @@
   `params` 是 `providers/asr_params.AsrParams` 的 `to_dict()` 结果（language_hints、
   diarization_enabled、speaker_count、vocabulary、vocabulary_id、keep_dialect、channel_id、
   context、special_word_filter）；`params_enabled` 控制是否把这些参数提交给 API
-  （关闭时 `effective_params()` 返回模型默认参数）。settings.json 当前 version 4；
+  （关闭时 `effective_params()` 返回模型默认参数）。settings.json 当前 version 5；
   旧版 ASR params 不迁移，回退到新模型默认值。
-- `ui`：窗口几何、当前标签页、ASR 参数各区块展开状态、LLM 配置列表收起状态、
-  批量重命名分隔条两侧列表的高度；退出时保存，启动时恢复。
+- `ui`：窗口几何、当前标签页、ASR/LLM 参数内容展开状态、ASR 语言/热词/高级参数状态、
+  LLM 配置列表展开状态与高度、批量重命名的选择框/原名框高度；每次布局变化即时保存，
+  退出时再强制保存一次。
 - 参数面板修改后立即写入，无需点击「保存设置」。
 - `llm`：max_concurrency、active_profile_id、profiles[]（provider、model、base_url、credential、params）；
   首次初始化不写入任何 Model ID，用户点击“刷新可用模型”后列表保存到 `models_cache.json`，
@@ -134,7 +135,9 @@
 - `gui/theme.py` 集中定义浅色配色与全局样式（标签页、分组卡片、按钮、输入框、表格、
   提示文字、滚动条），在 `create_application` 中一次性应用；`gui/app.py` 不散落颜色。
 - `gui/rename_tab.py` 是并列标签页（位于设置左侧），不再以对话框形式打开；页面外层可滚动，
-  两个文件列表与「重命名规则」共处一个 `QSplitter`，两条分隔条分别调整上下两个列表高度。
+  使用显式高度与三个拖动手柄：选择框下边界、原名框上/下边界；规则框固定高度，
+  原名框上边界拖动时在选择框与原名框之间转移高度，页面总高不变。
+  「选择」列表头内嵌三态全选框，由 `RenameTab` 根据行勾选情况更新。
 - `MainWindow` 在关闭时把窗口几何、当前标签页与各区块的展开/高度状态写入 `settings.ui`。
 - `providers/asr.py` 只负责 HTTP：上传临时 OSS、提交（`input.file_urls`）、轮询
   `output.results[].subtask_status`、下载结果、取消；不解释业务参数。

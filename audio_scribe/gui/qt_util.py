@@ -10,10 +10,11 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox,
     QDoubleSpinBox,
+    QHBoxLayout,
+    QLabel,
     QListWidget,
     QMessageBox,
     QSpinBox,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -52,70 +53,147 @@ class NoWheelDoubleSpinBox(QDoubleSpinBox):
         event.ignore()
 
 
-class CollapsibleListBox(QWidget):
-    """列表 + 底部收缩条。
+class _CollapseBar(QWidget):
+    """深色突出的底部拖拽条：单击切换，按住移动调整高度。"""
 
-    点击底部边界在展开/收起之间切换；收起后的总高度可设置为与右侧按钮等高。
-    列表本身仍保留，作为 ``profile_list`` 供业务代码访问。
+    clicked = Signal()
+    height_changed = Signal(int)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("collapseBar")
+        self.setFixedHeight(22)
+        self.setCursor(Qt.CursorShape.SizeVerCursor)
+        self.setToolTip("单击展开/收起，按住拖动调整高度")
+        self.setStyleSheet(
+            "QWidget#collapseBar { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
+            "stop:0 #f2f4f7, stop:0.45 #d6dbe2, stop:1 #c2c9d2); "
+            "border: 1px solid #98a2b3; border-radius: 5px; } "
+            "QWidget#collapseBar:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, "
+            "stop:0 #eef1f4, stop:1 #cbd2da); }"
+        )
+        grip = QLabel("• • •", self)
+        grip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        grip.setStyleSheet("color: #475467; font-weight: bold; background: transparent;")
+        grip.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(grip)
+        self._press_y = 0.0
+        self._moved = False
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._press_y = event.globalPosition().y()
+            self._moved = False
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if not (event.buttons() & Qt.MouseButton.LeftButton):
+            return
+        delta = event.globalPosition().y() - self._press_y
+        if abs(delta) < 4 and not self._moved:
+            return
+        self._moved = True
+        self.height_changed.emit(int(delta))
+        self._press_y = event.globalPosition().y()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and not self._moved:
+            self.clicked.emit()
+        self._moved = False
+        super().mouseReleaseEvent(event)
+
+
+class CollapsibleListBox(QWidget):
+    """列表 + 底部深色拖拽条。
+
+    单击拖拽条切换展开/收起；按住拖动调整展开高度。
+    收起时只显示第一条配置，上边界不变。
     """
 
-    HANDLE_HEIGHT = 6
+    layout_changed = Signal()
 
     def __init__(
         self,
         list_widget: QListWidget,
         parent: QWidget | None = None,
         *,
-        expanded_height: int = 96,
+        expanded_height: int = 120,
     ) -> None:
         super().__init__(parent)
         self.list = list_widget
-        self._expanded_height = expanded_height
-        self._collapsed_height = 32
+        self._expanded_height = max(80, min(400, expanded_height))
         self._collapsed = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(list_widget, 1)
+        layout.addWidget(list_widget)
 
-        self.handle = QToolButton(self)
-        self.handle.setFixedHeight(self.HANDLE_HEIGHT)
-        self.handle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.handle.setStyleSheet(
-            "QToolButton { border: none; background: #eaecf0; border-radius: 3px; } "
-            "QToolButton:hover { background: #d0d5dd; }"
-        )
-        self.handle.clicked.connect(lambda _checked=False: self.toggle())
-        layout.addWidget(self.handle)
+        self.bar = _CollapseBar(self)
+        self.bar.clicked.connect(self.toggle)
+        self.bar.height_changed.connect(self._resize_by)
+        layout.addWidget(self.bar)
         self._apply()
 
-    def set_collapsed_height(self, height: int) -> None:
-        """收起时整个控件的高度（通常设为右侧按钮的高度）。"""
-        self._collapsed_height = max(self.HANDLE_HEIGHT + 8, int(height))
-        self._apply()
+    def set_expanded_height(self, height: int) -> None:
+        self._expanded_height = max(80, min(400, int(height)))
+        if not self._collapsed:
+            self._apply()
+
+    def expanded_height(self) -> int:
+        return self._expanded_height
 
     def toggle(self) -> None:
         self.set_collapsed(not self._collapsed)
 
-    def set_collapsed(self, collapsed: bool) -> None:
+    def set_collapsed(self, collapsed: bool, *, save: bool = True) -> None:
+        if self._collapsed == bool(collapsed):
+            return
+        if not self._collapsed:
+            self._expanded_height = max(80, min(400, self.list.height()))
         self._collapsed = bool(collapsed)
         self._apply()
+        if save:
+            self.layout_changed.emit()
 
     def is_collapsed(self) -> bool:
         return self._collapsed
 
+    def _resize_by(self, delta: int) -> None:
+        if self._collapsed:
+            return
+        self.set_expanded_height(self._expanded_height + delta)
+        self.layout_changed.emit()
+
+    def _first_row_height(self) -> int:
+        if self.list.count():
+            height = self.list.sizeHintForRow(0)
+            if height > 0:
+                return height
+        return 24
+
     def _apply(self) -> None:
         if self._collapsed:
-            list_height = max(8, self._collapsed_height - self.HANDLE_HEIGHT)
-            total_height = self._collapsed_height
-            self.handle.setToolTip("点击展开配置列表")
+            self.list.setFixedHeight(self._first_row_height())
+            self.list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         else:
-            list_height = self._expanded_height
-            total_height = self._expanded_height + self.HANDLE_HEIGHT
-            self.handle.setToolTip("点击收缩配置列表")
-        self.list.setFixedHeight(list_height)
-        self.setFixedHeight(total_height)
+            self.list.setFixedHeight(self._expanded_height)
+            self.list.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
+
+class ToggleRow(QWidget):
+    """点击空白/文字区域触发 clicked；子控件（复选框）自行处理点击。"""
+
+    clicked = Signal()
+
+    def mouseReleaseEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
 
 
 class AsyncCall(QThread):

@@ -8,7 +8,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QItemSelectionModel
+from PySide6.QtCore import QItemSelectionModel, Qt
 
 from audio_scribe.credentials import CredentialStore
 from audio_scribe.database import Database
@@ -80,9 +80,10 @@ def test_main_window_builds(qtbot, tmp_path: Path) -> None:
     assert window.rename_tab.files_table.rowCount() == 0
     assert window.settings_tab.profile_list.count() == len(settings.llm.profiles)
     assert window.settings_tab.asr_params_check.isChecked() is False
-    assert window.settings_tab.asr_params_panel.isVisible() is False
+    assert window.settings_tab.asr_params_panel.isHidden() is False
     assert window.settings_tab.asr_params_panel.advanced_toggle.isChecked() is False
-    assert window.rename_tab.splitter.count() == 3
+    assert hasattr(window.rename_tab, "files_handle")
+    assert hasattr(window.rename_tab, "preview_bottom_handle")
     assert window.rename_tab.scroll.widgetResizable() is True
     assert window._auto_refresh_timer.isActive()
     assert window.settings_tab.llm_extra_edit.isVisible() is False
@@ -254,7 +255,7 @@ def test_asr_params_panel_restore_defaults(qtbot, monkeypatch) -> None:
     panel.close()
 
 
-def test_llm_config_box_collapses_to_button_height(qtbot, tmp_path: Path) -> None:
+def test_llm_config_box_collapse_and_drag(qtbot, tmp_path: Path) -> None:
     db = Database(tmp_path / "app.db")
     ctx = AppContext(
         settings=AppSettings.default(),
@@ -267,16 +268,59 @@ def test_llm_config_box_collapses_to_button_height(qtbot, tmp_path: Path) -> Non
     tab.show()
     qtbot.wait(30)
 
-    collapsed_height = tab.llm_add_button.sizeHint().height()
-    assert tab.profile_box.is_collapsed() is False
-    tab.profile_box.handle.click()
+    box = tab.profile_box
+    assert box.is_collapsed() is False
+    assert box.expanded_height() == 120
+    assert box.list.height() == 120
+    qtbot.mouseClick(box.bar, Qt.MouseButton.LeftButton)
     qtbot.wait(20)
-    assert tab.profile_box.is_collapsed() is True
-    assert tab.profile_box.height() == collapsed_height
-    tab.profile_box.handle.click()
+    assert box.is_collapsed() is True
+    assert box.list.height() == box._first_row_height()
+    qtbot.mouseClick(box.bar, Qt.MouseButton.LeftButton)
     qtbot.wait(20)
-    assert tab.profile_box.is_collapsed() is False
-    assert tab.profile_box.height() > collapsed_height
+    assert box.is_collapsed() is False
+    assert box.list.height() == 120
+    box._resize_by(40)
+    assert box.expanded_height() == 160
+    tab.close()
+    db.close()
+
+
+def test_rename_select_all_header_states(qtbot, tmp_path: Path) -> None:
+    db = Database(tmp_path / "app.db")
+    ctx = AppContext(
+        settings=AppSettings.default(),
+        db=db,
+        credentials=CredentialStore(),
+        settings_path=tmp_path / "settings.json",
+    )
+    folder = tmp_path / "files"
+    folder.mkdir()
+    for name in ("a.mp3", "b.mp3", "c.mp3"):
+        (folder / name).write_bytes(b"x")
+    tab = RenameTab(ctx)
+    qtbot.addWidget(tab)
+    tab.show()
+    tab._folder = folder
+    tab._load_files()
+    qtbot.wait(20)
+
+    assert tab.select_all_check.checkState() == Qt.CheckState.Checked
+    tab.files_table.item(0, 0).setCheckState(Qt.CheckState.Unchecked)
+    assert tab.select_all_check.checkState() == Qt.CheckState.PartiallyChecked
+    tab._toggle_all_selection()
+    assert tab.select_all_check.checkState() == Qt.CheckState.Checked
+    assert all(
+        tab.files_table.item(row, 0).checkState() == Qt.CheckState.Checked
+        for row in range(3)
+    )
+    tab._toggle_all_selection()
+    assert tab.select_all_check.checkState() == Qt.CheckState.Unchecked
+    assert all(
+        tab.files_table.item(row, 0).checkState() == Qt.CheckState.Unchecked
+        for row in range(3)
+    )
+    assert tab.select_all_check.geometry().x() > 0
     tab.close()
     db.close()
 
@@ -299,11 +343,11 @@ def test_ui_state_saved_on_close_and_restored(qtbot, tmp_path: Path) -> None:
     panel = window.settings_tab.asr_params_panel
     window.settings_tab.asr_params_check.setChecked(True)
     panel.set_section_expanded(language=False, vocabulary=False, advanced=True)
+    window.settings_tab.profile_box.set_expanded_height(200)
     window.settings_tab.profile_box.set_collapsed(True)
-    window.rename_tab.splitter.setSizes([260, 160, 200])
+    window.rename_tab.set_table_heights(330, 200)
     window.tabs.setCurrentWidget(window.rename_tab)
     qtbot.wait(30)
-    saved_sizes = window.rename_tab.splitter.sizes()
     window.close()
     db.close()
 
@@ -313,7 +357,9 @@ def test_ui_state_saved_on_close_and_restored(qtbot, tmp_path: Path) -> None:
     assert loaded.ui.asr_vocabulary_expanded is False
     assert loaded.ui.asr_advanced_expanded is True
     assert loaded.ui.llm_config_collapsed is True
-    assert loaded.ui.rename_splitter_sizes == saved_sizes
+    assert loaded.ui.llm_config_expanded_height == 200
+    assert loaded.ui.rename_files_height == 330
+    assert loaded.ui.rename_preview_height == 200
     assert loaded.ui.active_tab == 2
     assert loaded.ui.window_geometry
 
@@ -335,7 +381,9 @@ def test_ui_state_saved_on_close_and_restored(qtbot, tmp_path: Path) -> None:
     assert restored.vocabulary_toggle.isChecked() is False
     assert restored.advanced_toggle.isChecked() is True
     assert window2.settings_tab.profile_box.is_collapsed() is True
-    assert window2.rename_tab.splitter.sizes() == saved_sizes
+    assert window2.settings_tab.profile_box.expanded_height() == 200
+    assert window2.rename_tab.files_table.height() == 330
+    assert window2.rename_tab.preview_table.height() == 200
     window2.close()
     db2.close()
 
@@ -359,12 +407,18 @@ def test_rename_tab_preview(qtbot, tmp_path: Path) -> None:
     tab.show()
     qtbot.wait(20)
     assert tab.scroll.widgetResizable() is True
-    assert tab.splitter.count() == 3
-    tab.splitter.setSizes([240, 150, 200])
-    qtbot.wait(20)
-    sizes = tab.splitter.sizes()
-    assert len(sizes) == 3
-    assert sizes[0] > sizes[2]
+    assert hasattr(tab, "files_handle")
+    assert hasattr(tab, "preview_handle")
+    assert hasattr(tab, "preview_bottom_handle")
+    assert tab.files_table.height() == 260
+    assert tab.preview_table.height() == 240
+    tab.set_table_heights(300, 180)
+    assert tab.files_table.height() == 300
+    assert tab.preview_table.height() == 180
+    tab.persist_layout()
+    saved = AppSettings.load(tmp_path / "settings.json")
+    assert saved.ui.rename_files_height == 300
+    assert saved.ui.rename_preview_height == 180
 
     tab._folder = folder
     tab._load_files()
@@ -398,6 +452,7 @@ def test_asr_params_in_settings_edit_persist_and_restart(qtbot, tmp_path: Path) 
     qtbot.wait(50)
 
     panel = window.settings_tab.asr_params_panel
+    assert panel.isVisible() is True
     window.settings_tab.asr_params_check.setChecked(True)
     qtbot.wait(20)
     assert panel.isVisible() is True
@@ -471,14 +526,22 @@ def test_asr_params_in_settings_edit_persist_and_restart(qtbot, tmp_path: Path) 
     assert ctx.settings.asr.params.language_hints == ["zh", "en", "ja"]
     assert ctx.settings.asr.effective_params() == ctx.settings.asr.params
 
-    # 关闭启用开关：参数保留，但实际转写回退到模型默认参数
+    # 关闭启用开关：参数保留，但实际转写回退到模型默认参数；面板显示状态独立
     window.tabs.setCurrentWidget(window.settings_tab)
     window.settings_tab.asr_params_check.setChecked(False)
     qtbot.wait(20)
-    assert panel.isVisible() is False
+    assert panel.isVisible() is True
     assert ctx.settings.asr.params_enabled is False
     assert ctx.settings.asr.effective_params() == AsrParams()
     assert ctx.settings.asr.params.language_hints == ["zh", "en", "ja"]
+
+    # 折叠参数内容但保持启用：仍然提交参数
+    window.settings_tab.asr_params_check.setChecked(True)
+    window.settings_tab.asr_params_toggle.setChecked(False)
+    qtbot.wait(20)
+    assert panel.isVisible() is False
+    assert ctx.settings.asr.params_enabled is True
+    assert ctx.settings.asr.effective_params() == ctx.settings.asr.params
 
     window.close()
     db.close()

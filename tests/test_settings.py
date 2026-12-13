@@ -27,8 +27,11 @@ def test_default_settings() -> None:
     assert settings.ui.asr_language_expanded is True
     assert settings.ui.asr_vocabulary_expanded is True
     assert settings.ui.asr_advanced_expanded is False
+    assert settings.ui.asr_params_expanded is True
+    assert settings.ui.llm_params_expanded is False
     assert settings.ui.llm_config_collapsed is False
-    assert settings.ui.rename_splitter_sizes == [260, 150, 240]
+    assert settings.ui.rename_files_height == 260
+    assert settings.ui.rename_preview_height == 240
     assert settings.asr.max_concurrency == 2
     assert settings.llm.max_concurrency == 2
     assert settings.output.asr_path() == paths.DEFAULT_ASR_OUTPUT_DIR
@@ -68,7 +71,9 @@ def test_save_and_load_roundtrip(tmp_path: Path) -> None:
     settings.ui.asr_vocabulary_expanded = False
     settings.ui.asr_advanced_expanded = True
     settings.ui.llm_config_collapsed = True
-    settings.ui.rename_splitter_sizes = [330, 170, 200]
+    settings.ui.llm_config_expanded_height = 220
+    settings.ui.rename_files_height = 330
+    settings.ui.rename_preview_height = 200
     settings.ui.active_tab = 2
     settings.llm.max_concurrency = 3
     settings.output.asr_dir = str(tmp_path / "out_asr")
@@ -97,7 +102,9 @@ def test_save_and_load_roundtrip(tmp_path: Path) -> None:
     assert loaded.ui.asr_vocabulary_expanded is False
     assert loaded.ui.asr_advanced_expanded is True
     assert loaded.ui.llm_config_collapsed is True
-    assert loaded.ui.rename_splitter_sizes == [330, 170, 200]
+    assert loaded.ui.llm_config_expanded_height == 220
+    assert loaded.ui.rename_files_height == 330
+    assert loaded.ui.rename_preview_height == 200
     assert loaded.ui.active_tab == 2
     assert loaded.llm.max_concurrency == 3
     assert loaded.output.asr_dir == str(tmp_path / "out_asr")

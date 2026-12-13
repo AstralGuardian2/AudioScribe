@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
+    QCheckBox,
     QFileDialog,
     QFrame,
     QGroupBox,
@@ -14,7 +15,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
-    QSplitter,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -38,6 +38,9 @@ from ..services.renamer import (
 from ..settings import UiSettings
 from .context import AppContext
 from .qt_util import NoWheelComboBox, confirm, show_error, show_info, show_status_message, show_warning
+
+MIN_TABLE_HEIGHT = 80
+MAX_TABLE_HEIGHT = 1000
 
 _MODE_ITEMS = (
     (MODE_NONE, "不修改"),
@@ -88,6 +91,67 @@ class _RuleRow(QWidget):
         )
 
 
+class _ResizeHandle(QWidget):
+    """列表高度拖动手柄；只响应拖动，不响应单击。"""
+
+    def __init__(self, tab: RenameTab, mode: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._tab = tab
+        self._mode = mode
+        self._start_y = 0.0
+        self._start_files = 0
+        self._start_preview = 0
+        self._dragging = False
+        self.setFixedHeight(8)
+        self.setCursor(Qt.CursorShape.SizeVerCursor)
+        self.setToolTip(
+            {
+                "files_bottom": "拖动调整上方列表高度",
+                "preview_top": "拖动调整下方列表高度（页面总高不变）",
+                "preview_bottom": "拖动调整下方列表和页面高度",
+            }[mode]
+        )
+        self.setStyleSheet(
+            "QWidget { background: #d0d5dd; border-top: 1px solid #98a2b3; "
+            "border-bottom: 1px solid #f2f4f7; border-radius: 3px; } "
+            "QWidget:hover { background: #b8c1cc; }"
+        )
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = True
+            self._start_y = event.globalPosition().y()
+            self._start_files = self._tab.files_table.height()
+            self._start_preview = self._tab.preview_table.height()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if not self._dragging:
+            return
+        delta = int(event.globalPosition().y() - self._start_y)
+        if self._mode == "files_bottom":
+            self._tab.set_table_heights(self._start_files + delta, self._start_preview)
+        elif self._mode == "preview_bottom":
+            self._tab.set_table_heights(self._start_files, self._start_preview + delta)
+        else:
+            total = self._start_files + self._start_preview
+            preview = max(
+                MIN_TABLE_HEIGHT,
+                min(MAX_TABLE_HEIGHT, self._start_preview - delta),
+            )
+            preview = min(preview, total - MIN_TABLE_HEIGHT)
+            files = total - preview
+            if MIN_TABLE_HEIGHT <= files <= MAX_TABLE_HEIGHT:
+                self._tab.set_table_heights(files, preview)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._dragging = False
+        self._tab.persist_layout()
+        super().mouseReleaseEvent(event)
+
+
 class RenameTab(QWidget):
     def __init__(self, ctx: AppContext, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -109,7 +173,7 @@ class RenameTab(QWidget):
 
         hint = QLabel(
             "选择文件夹（不递归子目录）→ 选择文件 → 设置前缀/后缀规则 → 预览并执行。"
-            "拖动列表与重命名规则之间的分隔条可调整显示行数；页面整体也可上下滚动。"
+            "点击「选择」列表头右侧的全选框可全选/全不选；拖动列表与规则之间的手柄可调整高度。"
         )
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #475467;")
@@ -124,22 +188,33 @@ class RenameTab(QWidget):
         browse = QPushButton("选择文件夹…")
         browse.clicked.connect(self._choose_folder)
         folder_row.addWidget(browse)
-        self.select_all_button = QPushButton("全选")
-        self.select_all_button.clicked.connect(lambda: self._set_all_checked(True))
-        folder_row.addWidget(self.select_all_button)
-        self.select_none_button = QPushButton("全不选")
-        self.select_none_button.clicked.connect(lambda: self._set_all_checked(False))
-        folder_row.addWidget(self.select_none_button)
         layout.addLayout(folder_row)
 
         self.files_table = QTableWidget(0, 3)
         self.files_table.setHorizontalHeaderLabels(["选择", "文件名", "大小"])
         self.files_table.verticalHeader().setVisible(False)
         self.files_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.files_table.setColumnWidth(0, 60)
+        self.files_table.setColumnWidth(0, 100)
         self.files_table.setColumnWidth(1, 420)
         self.files_table.horizontalHeader().setStretchLastSection(True)
-        self.files_table.setMinimumHeight(80)
+        self.files_table.setFixedHeight(260)
+        layout.addWidget(self.files_table)
+        self.files_handle = _ResizeHandle(self, "files_bottom")
+        layout.addWidget(self.files_handle)
+        self.files_table.itemChanged.connect(self._on_file_item_changed)
+
+        self.select_all_check = QCheckBox(self.files_table.horizontalHeader())
+        self.select_all_check.setTristate(True)
+        self.select_all_check.setToolTip("全选 / 全不选")
+        self.select_all_check.setStyleSheet("QCheckBox { spacing: 0; }")
+        self.select_all_check.clicked.connect(self._toggle_all_selection)
+        self.select_all_check.raise_()
+        header = self.files_table.horizontalHeader()
+        header.sectionResized.connect(lambda *_: self._position_select_all())
+        header.geometriesChanged.connect(self._position_select_all)
+        self.files_table.horizontalScrollBar().valueChanged.connect(
+            lambda *_: self._position_select_all()
+        )
 
         rules = QGroupBox("重命名规则")
         rules_layout = QVBoxLayout(rules)
@@ -151,26 +226,20 @@ class RenameTab(QWidget):
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #475467;")
         rules_layout.addWidget(hint)
+        rules.setFixedHeight(rules.sizeHint().height())
+        layout.addWidget(rules)
 
+        self.preview_handle = _ResizeHandle(self, "preview_top")
+        layout.addWidget(self.preview_handle)
         self.preview_table = QTableWidget(0, 2)
         self.preview_table.setHorizontalHeaderLabels(["原名", "新名"])
         self.preview_table.verticalHeader().setVisible(False)
         self.preview_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.preview_table.horizontalHeader().setStretchLastSection(True)
-        self.preview_table.setMinimumHeight(80)
-
-        self.splitter = QSplitter(Qt.Orientation.Vertical)
-        self.splitter.setChildrenCollapsible(False)
-        self.splitter.setHandleWidth(6)
-        self.splitter.addWidget(self.files_table)
-        self.splitter.addWidget(rules)
-        self.splitter.addWidget(self.preview_table)
-        self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 0)
-        self.splitter.setStretchFactor(2, 1)
-        self.splitter.setMinimumHeight(520)
-        self.splitter.setSizes([260, 150, 240])
-        layout.addWidget(self.splitter, 1)
+        self.preview_table.setFixedHeight(240)
+        layout.addWidget(self.preview_table)
+        self.preview_bottom_handle = _ResizeHandle(self, "preview_bottom")
+        layout.addWidget(self.preview_bottom_handle)
 
         self.status_label = QLabel("")
         self.status_label.setWordWrap(True)
@@ -193,7 +262,9 @@ class RenameTab(QWidget):
         self.redo_button.clicked.connect(self._redo)
         buttons.addWidget(self.redo_button)
         layout.addLayout(buttons)
+        layout.addStretch(1)
         self.refresh_history()
+        QTimer.singleShot(0, self._position_select_all)
 
     # -- 文件列表 ---------------------------------------------------------
     def _choose_folder(self) -> None:
@@ -206,36 +277,87 @@ class RenameTab(QWidget):
         self._clear_preview()
 
     def _load_files(self) -> None:
-        self.files_table.setRowCount(0)
-        if self._folder is None:
-            return
+        self.files_table.blockSignals(True)
         try:
-            entries = sorted(
-                (path for path in self._folder.iterdir() if path.is_file()),
-                key=lambda path: path.name.lower(),
-            )
-        except OSError as exc:
-            show_error(self, "读取文件夹失败", str(exc))
-            return
-        self.files_table.setRowCount(len(entries))
-        for row, path in enumerate(entries):
-            check = QTableWidgetItem("")
-            check.setFlags(
-                Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
-            )
-            check.setCheckState(Qt.CheckState.Checked)
-            self.files_table.setItem(row, 0, check)
-            name_item = QTableWidgetItem(path.name)
-            name_item.setData(Qt.ItemDataRole.UserRole, str(path))
-            self.files_table.setItem(row, 1, name_item)
-            self.files_table.setItem(row, 2, QTableWidgetItem(files.human_size(path.stat().st_size)))
+            self.files_table.setRowCount(0)
+            entries: list[Path] = []
+            if self._folder is not None:
+                try:
+                    entries = sorted(
+                        (path for path in self._folder.iterdir() if path.is_file()),
+                        key=lambda path: path.name.lower(),
+                    )
+                except OSError as exc:
+                    show_error(self, "读取文件夹失败", str(exc))
+            self.files_table.setRowCount(len(entries))
+            for row, path in enumerate(entries):
+                check = QTableWidgetItem("")
+                check.setFlags(
+                    Qt.ItemFlag.ItemIsUserCheckable
+                    | Qt.ItemFlag.ItemIsEnabled
+                    | Qt.ItemFlag.ItemIsSelectable
+                )
+                check.setCheckState(Qt.CheckState.Checked)
+                self.files_table.setItem(row, 0, check)
+                name_item = QTableWidgetItem(path.name)
+                name_item.setData(Qt.ItemDataRole.UserRole, str(path))
+                self.files_table.setItem(row, 1, name_item)
+                self.files_table.setItem(
+                    row, 2, QTableWidgetItem(files.human_size(path.stat().st_size))
+                )
+        finally:
+            self.files_table.blockSignals(False)
+        self._update_select_all_state()
+        QTimer.singleShot(0, self._position_select_all)
 
     def _set_all_checked(self, checked: bool) -> None:
         state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
-        for row in range(self.files_table.rowCount()):
-            item = self.files_table.item(row, 0)
-            if item is not None:
-                item.setCheckState(state)
+        self.files_table.blockSignals(True)
+        try:
+            for row in range(self.files_table.rowCount()):
+                item = self.files_table.item(row, 0)
+                if item is not None:
+                    item.setCheckState(state)
+        finally:
+            self.files_table.blockSignals(False)
+        self._update_select_all_state()
+
+    def _toggle_all_selection(self) -> None:
+        total = self.files_table.rowCount()
+        checked = sum(
+            1
+            for row in range(total)
+            if self.files_table.item(row, 0) is not None
+            and self.files_table.item(row, 0).checkState() == Qt.CheckState.Checked
+        )
+        self._set_all_checked(not (total > 0 and checked == total))
+
+    def _on_file_item_changed(self, _item: QTableWidgetItem) -> None:
+        self._update_select_all_state()
+
+    def _update_select_all_state(self) -> None:
+        total = self.files_table.rowCount()
+        checked = sum(
+            1
+            for row in range(total)
+            if self.files_table.item(row, 0) is not None
+            and self.files_table.item(row, 0).checkState() == Qt.CheckState.Checked
+        )
+        if total == 0 or checked == 0:
+            state = Qt.CheckState.Unchecked
+        elif checked == total:
+            state = Qt.CheckState.Checked
+        else:
+            state = Qt.CheckState.PartiallyChecked
+        self.select_all_check.blockSignals(True)
+        self.select_all_check.setCheckState(state)
+        self.select_all_check.blockSignals(False)
+
+    def _position_select_all(self) -> None:
+        header = self.files_table.horizontalHeader()
+        x = header.sectionViewportPosition(0) + header.sectionSize(0) - 22
+        self.select_all_check.setGeometry(max(2, x), max(2, (header.height() - 16) // 2), 16, 16)
+        self.select_all_check.raise_()
 
     def _selected_paths(self) -> list[Path]:
         paths: list[Path] = []
@@ -346,15 +468,26 @@ class RenameTab(QWidget):
         self.redo_button.setEnabled(self.ctx.db.latest_rename_batch("undone") is not None)
 
     # -- 布局状态 ---------------------------------------------------------
-    def set_splitter_sizes(self, sizes: list[int]) -> None:
-        if len(sizes) != 3:
-            return
-        self.splitter.setSizes([int(size) for size in sizes])
+    def set_table_heights(self, files_height: int, preview_height: int) -> None:
+        self.files_table.setFixedHeight(
+            max(MIN_TABLE_HEIGHT, min(MAX_TABLE_HEIGHT, int(files_height)))
+        )
+        self.preview_table.setFixedHeight(
+            max(MIN_TABLE_HEIGHT, min(MAX_TABLE_HEIGHT, int(preview_height)))
+        )
+
+    def persist_layout(self) -> None:
+        """拖动结束后立即保存当前列表高度。"""
+        self.ctx.settings.ui.rename_files_height = self.files_table.height()
+        self.ctx.settings.ui.rename_preview_height = self.preview_table.height()
+        try:
+            self.ctx.save_settings()
+        except OSError:
+            pass
 
     def apply_ui_state(self, ui: UiSettings) -> None:
-        self.set_splitter_sizes(ui.rename_splitter_sizes)
+        self.set_table_heights(ui.rename_files_height, ui.rename_preview_height)
 
     def capture_ui_state(self, ui: UiSettings) -> None:
-        sizes = self.splitter.sizes()
-        if len(sizes) == 3 and all(size > 0 for size in sizes):
-            ui.rename_splitter_sizes = [int(size) for size in sizes]
+        ui.rename_files_height = self.files_table.height()
+        ui.rename_preview_height = self.preview_table.height()

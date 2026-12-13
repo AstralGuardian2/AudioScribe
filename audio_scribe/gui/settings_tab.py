@@ -60,6 +60,7 @@ from .qt_util import (
     CollapsibleListBox,
     NoWheelComboBox,
     NoWheelSpinBox,
+    ToggleRow,
     show_error,
     show_status_message,
     show_warning,
@@ -101,6 +102,7 @@ class SettingsTab(QWidget):
 
         self.asr_params_panel = AsrParamsPanel(ctx.settings.asr.params)
         self.asr_params_panel.params_changed.connect(self._on_asr_params_changed)
+        self.asr_params_panel.layout_changed.connect(self._persist_ui_layout)
 
         container = QWidget()
         outer = QVBoxLayout(container)
@@ -234,14 +236,31 @@ class SettingsTab(QWidget):
         line.setStyleSheet("color: #eaecf0;")
         outer.addWidget(line)
 
+        params_row = ToggleRow(group)
+        params_row_layout = QHBoxLayout(params_row)
+        params_row_layout.setContentsMargins(0, 0, 0, 0)
+        self.asr_params_toggle = QToolButton(params_row)
+        self.asr_params_toggle.setCheckable(True)
+        self.asr_params_toggle.setChecked(self.ctx.settings.ui.asr_params_expanded)
+        self.asr_params_toggle.setArrowType(
+            Qt.ArrowType.DownArrow
+            if self.ctx.settings.ui.asr_params_expanded
+            else Qt.ArrowType.RightArrow
+        )
+        self.asr_params_toggle.setAutoRaise(True)
+        self.asr_params_toggle.toggled.connect(self._update_asr_params_visible)
+        params_row.clicked.connect(self.asr_params_toggle.toggle)
+        params_row_layout.addWidget(self.asr_params_toggle)
         self.asr_params_check = QCheckBox("启用 ASR 识别参数", group)
         self.asr_params_check.setToolTip(
             "关闭时使用模型默认参数；下方设置会保留，但不会提交给 API。"
         )
         self.asr_params_check.toggled.connect(self._on_asr_params_enabled)
-        outer.addWidget(self.asr_params_check)
+        params_row_layout.addWidget(self.asr_params_check)
+        params_row_layout.addStretch(1)
+        outer.addWidget(params_row)
 
-        self.asr_params_panel.setVisible(False)
+        self.asr_params_panel.setVisible(self.ctx.settings.ui.asr_params_expanded)
         outer.addWidget(self.asr_params_panel)
         return group
 
@@ -262,7 +281,11 @@ class SettingsTab(QWidget):
 
         list_row = QHBoxLayout()
         self.profile_list = QListWidget()
-        self.profile_box = CollapsibleListBox(self.profile_list)
+        self.profile_box = CollapsibleListBox(
+            self.profile_list,
+            expanded_height=self.ctx.settings.ui.llm_config_expanded_height,
+        )
+        self.profile_box.layout_changed.connect(self._persist_ui_layout)
         self.profile_list.currentItemChanged.connect(self._on_profile_selected)
         list_row.addWidget(self.profile_box, 1)
         list_buttons = QVBoxLayout()
@@ -275,7 +298,6 @@ class SettingsTab(QWidget):
         list_buttons.addStretch(1)
         list_row.addLayout(list_buttons)
         outer.addLayout(list_row)
-        self.profile_box.set_collapsed_height(self.llm_add_button.sizeHint().height())
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(16)
@@ -351,9 +373,25 @@ class SettingsTab(QWidget):
         grid.addWidget(QLabel("模型列表："), 6, 0)
         grid.addWidget(self.llm_model_status, 6, 1, 1, 3)
 
+        params_row = ToggleRow()
+        params_row_layout = QHBoxLayout(params_row)
+        params_row_layout.setContentsMargins(0, 0, 0, 0)
+        self.llm_params_toggle = QToolButton(params_row)
+        self.llm_params_toggle.setCheckable(True)
+        self.llm_params_toggle.setChecked(self.ctx.settings.ui.llm_params_expanded)
+        self.llm_params_toggle.setArrowType(
+            Qt.ArrowType.DownArrow
+            if self.ctx.settings.ui.llm_params_expanded
+            else Qt.ArrowType.RightArrow
+        )
+        self.llm_params_toggle.setAutoRaise(True)
+        self.llm_params_toggle.toggled.connect(self._update_llm_params_visible)
+        params_row.clicked.connect(self.llm_params_toggle.toggle)
+        params_row_layout.addWidget(self.llm_params_toggle)
         self.llm_params_check = QCheckBox("启用模型参数（默认不发送任何参数）")
-        self.llm_params_check.toggled.connect(self._update_llm_params_visible)
-        grid.addWidget(self.llm_params_check, 7, 0, 1, 4)
+        params_row_layout.addWidget(self.llm_params_check)
+        params_row_layout.addStretch(1)
+        grid.addWidget(params_row, 7, 0, 1, 4)
 
         self.llm_params_panel = QWidget()
         params_grid = QGridLayout(self.llm_params_panel)
@@ -402,7 +440,7 @@ class SettingsTab(QWidget):
         params_grid.addWidget(self.llm_custom_label, 2, 0)
         params_grid.addWidget(self.llm_extra_edit, 2, 1, 1, 7)
         grid.addWidget(self.llm_params_panel, 8, 0, 1, 4)
-        self._update_llm_params_visible(False)
+        self.llm_params_panel.setVisible(self.ctx.settings.ui.llm_params_expanded)
 
         self.llm_spin = NoWheelSpinBox()
         self.llm_spin.setRange(MIN_CONCURRENCY, MAX_CONCURRENCY)
@@ -507,6 +545,11 @@ class SettingsTab(QWidget):
     # ==================================================================
     def _update_llm_params_visible(self, checked: bool) -> None:
         self.llm_params_panel.setVisible(checked)
+        self.llm_params_toggle.setArrowType(
+            Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow
+        )
+        if not self._loading:
+            self._persist_ui_layout()
 
     def _on_asr_params_changed(self, params: AsrParams) -> None:
         self.ctx.settings.asr.params = params
@@ -519,9 +562,6 @@ class SettingsTab(QWidget):
         self.asr_params_panel.mark_saved()
 
     def _on_asr_params_enabled(self, checked: bool) -> None:
-        if not checked:
-            self.asr_params_panel.flush()
-        self.asr_params_panel.setVisible(checked)
         if self._loading:
             return
         self.ctx.settings.asr.params_enabled = checked
@@ -530,24 +570,51 @@ class SettingsTab(QWidget):
         except OSError as exc:
             show_error(self, "保存设置失败", f"无法写入配置文件：\n{exc}")
 
+    def _update_asr_params_visible(self, checked: bool) -> None:
+        self.asr_params_panel.setVisible(checked)
+        self.asr_params_toggle.setArrowType(
+            Qt.ArrowType.DownArrow if checked else Qt.ArrowType.RightArrow
+        )
+        if not self._loading:
+            self._persist_ui_layout()
+
     def flush_params(self) -> None:
         """保存参数面板中尚未落盘的防抖修改。"""
         self.asr_params_panel.flush()
 
     def apply_ui_state(self, ui: UiSettings) -> None:
-        self.asr_params_panel.set_section_expanded(
-            language=ui.asr_language_expanded,
-            vocabulary=ui.asr_vocabulary_expanded,
-            advanced=ui.asr_advanced_expanded,
-        )
-        self.profile_box.set_collapsed(ui.llm_config_collapsed)
+        self._loading = True
+        try:
+            self.llm_params_toggle.setChecked(ui.llm_params_expanded)
+            self.asr_params_toggle.setChecked(ui.asr_params_expanded)
+            self.asr_params_panel.set_section_expanded(
+                language=ui.asr_language_expanded,
+                vocabulary=ui.asr_vocabulary_expanded,
+                advanced=ui.asr_advanced_expanded,
+            )
+            self.profile_box.set_expanded_height(ui.llm_config_expanded_height)
+            self.profile_box.set_collapsed(ui.llm_config_collapsed, save=False)
+        finally:
+            self._loading = False
 
     def capture_ui_state(self, ui: UiSettings) -> None:
         states = self.asr_params_panel.section_expanded()
         ui.asr_language_expanded = states["language"]
         ui.asr_vocabulary_expanded = states["vocabulary"]
         ui.asr_advanced_expanded = states["advanced"]
+        ui.asr_params_expanded = self.asr_params_toggle.isChecked()
+        ui.llm_params_expanded = self.llm_params_toggle.isChecked()
         ui.llm_config_collapsed = self.profile_box.is_collapsed()
+        ui.llm_config_expanded_height = self.profile_box.expanded_height()
+
+    def _persist_ui_layout(self) -> None:
+        if self._loading:
+            return
+        self.capture_ui_state(self.ctx.settings.ui)
+        try:
+            self.ctx.save_settings()
+        except OSError:
+            pass
 
     def _on_asr_provider_changed(self) -> None:
         info = asr_provider_info(str(self.asr_provider_combo.currentData()))
@@ -991,7 +1058,6 @@ class SettingsTab(QWidget):
             }
         )
         self.llm_params_check.setChecked(enabled)
-        self._update_llm_params_visible(enabled)
 
     def _on_active_changed(self) -> None:
         if self._loading:
@@ -1129,7 +1195,6 @@ class SettingsTab(QWidget):
         self.asr_env_edit.setText(settings.asr.credential.env_var)
         self.asr_spin.setValue(settings.asr.max_concurrency)
         self.asr_params_check.setChecked(settings.asr.params_enabled)
-        self.asr_params_panel.setVisible(settings.asr.params_enabled)
         self.asr_params_panel.set_params(settings.asr.params)
         self._on_asr_source_changed()
 

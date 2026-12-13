@@ -8,7 +8,6 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
-    QLabel,
     QMenu,
     QPushButton,
     QVBoxLayout,
@@ -61,11 +60,6 @@ class TranscribeTab(QWidget):
         self.refresh_button = self._button("刷新", self.refresh, buttons)
         buttons.addStretch(1)
         layout.addLayout(buttons)
-
-        hint = QLabel("识别参数（语种、说话人分离、热词、上下文等）在「设置」页的「ASR 识别参数」中配置。")
-        hint.setWordWrap(True)
-        hint.setStyleSheet("color: #475467;")
-        layout.addWidget(hint)
 
         self.filter_bar = StatusFilterBar()
         self.filter_bar.changed.connect(self.refresh)
